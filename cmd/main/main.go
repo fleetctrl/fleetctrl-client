@@ -1,6 +1,7 @@
 package main
 
 import (
+	"KiskaLE/RustDesk-ID/internal/apps"
 	"KiskaLE/RustDesk-ID/internal/auth"
 	consts "KiskaLE/RustDesk-ID/internal/const"
 	"KiskaLE/RustDesk-ID/internal/database"
@@ -221,6 +222,7 @@ func (s *serviceHandler) Execute(args []string, r <-chan svc.ChangeRequest, chan
 	go ms.StartComputerSyncLoop(serviceCtx, coordinator)
 	go ms.StartRustDeskServerTasks()
 	go ms.StartApplicationSyncLoop(serviceCtx, coordinator)
+	go ensureWingetInstalled(serviceCtx)
 
 	for {
 		select {
@@ -530,6 +532,7 @@ func main() {
 		go ms.StartComputerSyncLoop(serviceCtx, coordinator)
 		go ms.StartRustDeskServerTasks()
 		go ms.StartApplicationSyncLoop(serviceCtx, coordinator)
+		go ensureWingetInstalled(serviceCtx)
 		for {
 			time.Sleep(1 * time.Hour)
 		}
@@ -537,5 +540,13 @@ func main() {
 
 	if err := svc.Run(consts.ServiceName, &serviceHandler{}); err != nil {
 		log.Fatalf("service error: %v", err)
+	}
+}
+
+// ensureWingetInstalled installs winget when it is missing, so winget apps can be
+// installed as soon as they are assigned. Application sync also installs it on demand.
+func ensureWingetInstalled(ctx context.Context) {
+	if _, err := apps.EnsureWinget(ctx); err != nil {
+		utils.Errorf("winget is not available: %v", err)
 	}
 }
