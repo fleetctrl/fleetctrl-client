@@ -95,7 +95,7 @@ func validateWingetVersion(version string) error {
 }
 
 func runWingetCommand(ctx context.Context, args ...string) ([]byte, error) {
-	wingetPath, err := GetWingetPath()
+	wingetPath, err := EnsureWinget(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -125,6 +125,8 @@ func buildWingetEnv(wingetPath string) ([]string, error) {
 	depPatterns := []string{
 		filepath.Join(windowsAppsPath, "Microsoft.VCLibs.140.00.UWPDesktop_*_x64__8wekyb3d8bbwe"),
 		filepath.Join(windowsAppsPath, "Microsoft.UI.Xaml.2.*_x64__8wekyb3d8bbwe"),
+		// Newer winget releases depend on the Windows App Runtime instead of UI.Xaml.
+		filepath.Join(windowsAppsPath, "Microsoft.WindowsAppRuntime.*_x64__8wekyb3d8bbwe"),
 	}
 
 	var depDirs []string
