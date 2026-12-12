@@ -6,7 +6,6 @@ import (
 	"KiskaLE/RustDesk-ID/internal/utils"
 	"context"
 	"fmt"
-	"os/exec"
 	"strings"
 	"time"
 )
@@ -57,6 +56,7 @@ func (wi *wingetInstaller) Install() error {
 	wingetArgs := []string{
 		"install",
 		"--id", wingetID,
+		"--source", wingetSource(wingetID),
 		"--silent",
 		"--force",
 		"--accept-package-agreements",
@@ -99,6 +99,7 @@ func (wi *wingetInstaller) Uninstall() error {
 		ctx,
 		"uninstall",
 		"--id", wingetID,
+		"--source", wingetSource(wingetID),
 		"--silent",
 		"--force",
 		"--accept-source-agreements",
@@ -156,6 +157,7 @@ func (wi *wingetInstaller) Update() error {
 		ctx,
 		"upgrade",
 		"--id", wingetID,
+		"--source", wingetSource(wingetID),
 		"--silent",
 		"--force",
 		"--accept-package-agreements",
@@ -163,12 +165,9 @@ func (wi *wingetInstaller) Update() error {
 		"--disable-interactivity",
 	)
 	if err != nil {
-		if exitError, ok := err.(*exec.ExitError); ok {
-			// 0x8a15002b is the exit code for "No applicable update found"
-			if uint32(exitError.ExitCode()) == 0x8a15002b {
-				utils.Info("No applicable update found")
-				return nil
-			}
+		if code, ok := wingetExitCode(err); ok && code == wingetErrNoApplicableUpdate {
+			utils.Info("No applicable update found")
+			return nil
 		}
 		return fmt.Errorf("winget upgrade failed: %v (output: %s)", err, strings.TrimSpace(string(output)))
 	}

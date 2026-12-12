@@ -1,6 +1,7 @@
 package apps
 
 import (
+	"KiskaLE/RustDesk-ID/internal/utils"
 	"context"
 	"fmt"
 	"os"
@@ -17,7 +18,25 @@ import (
 var (
 	wingetIDPattern      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._\-+]*$`)
 	wingetVersionPattern = regexp.MustCompile(`^[0-9A-Za-z][0-9A-Za-z._\-+]*$`)
+	// Microsoft Store product IDs, such as 9NBLGGH4NNS1 or XPDM1ZW6815MQM. IDs in the
+	// community repository have a dot, such as Microsoft.PowerToys.
+	msstoreIDPattern = regexp.MustCompile(`(?i)^(9[0-9A-Z]{11}|XP[0-9A-Z]{12})$`)
 )
+
+const (
+	wingetSourceCommunity = "winget"
+	wingetSourceMSStore   = "msstore"
+)
+
+// wingetSource returns the source of a winget ID. Commands name it, so winget does not
+// search the Microsoft Store for packages of the community repository: an outdated
+// certificate pin for the Store fails such a search with 0x8a15005e.
+func wingetSource(wingetID string) string {
+	if msstoreIDPattern.MatchString(wingetID) {
+		return wingetSourceMSStore
+	}
+	return wingetSourceCommunity
+}
 
 // GetWingetPath finds the full path to winget.exe
 func GetWingetPath() (string, error) {
@@ -41,8 +60,22 @@ func GetWingetPath() (string, error) {
 		return "", fmt.Errorf("winget.exe not found in WindowsApps folder")
 	}
 
-	// Return the first match (should be the installed version)
+	// After an upgrade the old version can stay next to the new one until every user
+	// has the new one, so use the newest.
+	sort.SliceStable(matches, func(i, j int) bool {
+		return CompareVersions(wingetPackageVersion(matches[i]), wingetPackageVersion(matches[j])) > 0
+	})
 	return matches[0], nil
+}
+
+// wingetPackageVersion returns the version in the package directory of winget.exe,
+// such as 1.26.430.0 in Microsoft.DesktopAppInstaller_1.26.430.0_x64__8wekyb3d8bbwe.
+func wingetPackageVersion(wingetPath string) string {
+	parts := strings.Split(filepath.Base(filepath.Dir(wingetPath)), "_")
+	if len(parts) < 2 {
+		return ""
+	}
+	return parts[1]
 }
 
 // GetInstalledWingetVersion returns the version of the winget app if installed, otherwise an empty string
@@ -54,7 +87,7 @@ func GetInstalledWingetVersion(wingetID string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 
-	output, err := runWingetCommand(ctx, "list", "--id", wingetID, "--exact", "--accept-source-agreements", "--source", "winget")
+	output, err := runWingetCommand(ctx, "list", "--id", wingetID, "--exact", "--accept-source-agreements", "--source", wingetSource(wingetID))
 	if err != nil {
 		out := strings.ToLower(string(output))
 		// "not installed" is not an error for this lookup.
@@ -94,7 +127,24 @@ func validateWingetVersion(version string) error {
 	return nil
 }
 
+// runWingetCommand runs winget. When winget fails with 0x8a15005e, it repairs winget
+// and runs the command once more.
 func runWingetCommand(ctx context.Context, args ...string) ([]byte, error) {
+	output, err := execWingetFunc(ctx, args...)
+	if !isPinnedCertificateMismatch(output, err) {
+		return output, err
+	}
+
+	utils.Errorf("winget %s failed with 0x8a15005e (the server certificate did not match any of the expected values), repairing winget...", strings.Join(args, " "))
+	if repairErr := defaultWingetRepairer.repair(ctx); repairErr != nil {
+		utils.Errorf("winget was not repaired: %v", repairErr)
+		return output, err
+	}
+	utils.Infof("Running winget %s again after the repair...", strings.Join(args, " "))
+	return execWingetFunc(ctx, args...)
+}
+
+func execWinget(ctx context.Context, args ...string) ([]byte, error) {
 	wingetPath, err := EnsureWinget(ctx)
 	if err != nil {
 		return nil, err

@@ -44,6 +44,34 @@ func TestValidateWingetID(t *testing.T) {
 	}
 }
 
+func TestWingetSource(t *testing.T) {
+	tests := map[string]string{
+		"Microsoft.PowerToys": wingetSourceCommunity,
+		"Vendor.App_1+beta":   wingetSourceCommunity,
+		"9NBLGGH4NNS1":        wingetSourceMSStore,
+		"9nblggh4nns1":        wingetSourceMSStore,
+		"XPDM1ZW6815MQM":      wingetSourceMSStore,
+		"9NBLGGH4NNS":         wingetSourceCommunity, // too short for a Store ID
+		"Vendor.9NBLGGH4NNS1": wingetSourceCommunity,
+	}
+	for id, want := range tests {
+		assert.Equal(t, want, wingetSource(id), id)
+	}
+}
+
+func TestGetInstalledWingetVersionSearchesTheSourceOfTheID(t *testing.T) {
+	rec := stubWingetExec(t, func(int, []string) ([]byte, error) {
+		return []byte("Name           Id           Version     Source\r\n" +
+			"-----------------------------------------------\r\n" +
+			"WhatsApp       9NKSQGP7F2NH 2.2450.6.0  msstore\r\n"), nil
+	})
+
+	version, err := GetInstalledWingetVersion("9NKSQGP7F2NH")
+	require.NoError(t, err)
+	assert.Equal(t, "2.2450.6.0", version)
+	assert.Equal(t, []string{"list --id 9NKSQGP7F2NH --exact --accept-source-agreements --source msstore"}, rec.commands())
+}
+
 func TestValidateWingetVersion(t *testing.T) {
 	tests := []struct {
 		name    string
