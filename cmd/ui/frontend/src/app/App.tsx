@@ -4,10 +4,15 @@ import { ApplicationsPage } from '@/features/applications/components/application
 import { OverviewPage } from '@/features/overview/components/overview-page'
 import { useFleetData } from '@/shared/hooks/use-fleet-data'
 
+import { EnrollmentGate } from './components/enrollment-gate'
 import { AppShell, type Page } from './components/app-shell'
 import { ServiceError } from './components/service-error'
 
 export default function App() {
+  return <EnrollmentGate><Dashboard /></EnrollmentGate>
+}
+
+function Dashboard() {
   const [page, setPage] = useState<Page>('overview')
   const {
     applications,

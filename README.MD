@@ -270,26 +270,61 @@ Open PowerShell as an administrator and run:
 msiexec /i .\bin\fleetctrl-client.msi
 ```
 
-The installer prompts for an enrollment token and the server URL. It then:
+The installer works offline. You can omit both the key and the Hub URL, including
+with `/qn`. Setup performs the following steps.
 
-- installs the files in `C:\Program Files\fleetctrl`;
-- creates and starts the `fleetctrl-client` service;
-- configures the service to start automatically;
-- creates a **FleetCtrl** shortcut in the Start menu;
+- installs the files in `C:\Program Files\fleetctrl`
+- adds `fleetctrl.exe` to the system PATH for new terminals
+- creates and starts the `fleetctrl-client` service
+- configures the service to start automatically
+- creates a **FleetCtrl** shortcut in the Start menu
 - stores client data in `C:\ProgramData\fleetctrl`.
 
-For an unattended installation without a dialog, run:
+The service waits for enrollment before starting synchronization, heartbeats,
+and updates. To enroll automatically on startup, pass both MSI properties.
 
 ```powershell
 msiexec /i .\bin\fleetctrl-client.msi `
   /qn `
-  /l*v .\fleetctrl-install.log `
   ENROLL_TOKEN="<ENROLLMENT_TOKEN>" `
   SERVER_URL="https://fleetctrl.example.com"
 ```
 
-The installation log will be saved as `fleetctrl-install.log` in the current
-directory.
+### Connecting a computer
+
+Open **FleetCtrl** from the Start menu and choose **Continue as administrator**,
+or open a new PowerShell window as a Windows administrator. The desktop app and
+CLI use the same local service. Choose one of these commands.
+
+```powershell
+# Sign in to Hub using the browser
+fleetctrl enroll --url "https://fleet.example.com"
+
+# Use the saved address
+fleetctrl enroll
+fleetctrl enroll --key "<ENROLLMENT_KEY>"
+
+# First unattended connection
+fleetctrl enroll --url "https://fleet.example.com" --key "<ENROLLMENT_KEY>"
+
+# Read a key from standard input
+$env:FLEETCTRL_KEY | fleetctrl enroll --url "https://fleet.example.com" --key -
+```
+
+A bare Hub origin expands to `/api`. An explicit API path is preserved. Use HTTPS
+in production. A key contains no server address. The CLI asks for the URL if
+none is saved or supplied. Prefer standard input for automation since command
+arguments can appear in process listings and shell history.
+
+For browser approval, check the computer name and enter the displayed code
+in Hub within ten minutes. Only the browser handles the administrator password.
+If the browser cannot open, use the displayed link on a trusted device.
+Press Ctrl+C or select **Cancel** to stop waiting. An active browser request
+can be resumed with `fleetctrl enroll` after closing the terminal.
+
+Enrollment preserves the machine key across retries. A registered computer
+keeps its existing Hub and device ID during upgrades and reinstalls. To remove
+this association, follow the explicit device data removal steps below.
 
 ### Manual Service-Only Installation
 
@@ -306,6 +341,8 @@ In PowerShell running as an administrator:
 ```
 
 The service copies its executable to `C:\Program Files\fleetctrl\client.exe`.
+Both flags are optional. To connect later, run `.\bin\fleetctrl-client.exe enroll`
+with the same options as the MSI-installed CLI.
 
 ## Verifying the Installation
 
@@ -388,11 +425,11 @@ Service log:
 C:\Program Files\fleetctrl\client.log
 ```
 
-If the installation fails:
+For installation and enrollment problems, check the following.
 
 1. Make sure PowerShell is running as an administrator.
-2. Make sure the server URL is accessible from the target computer.
-3. Check that the enrollment token is valid.
-4. For MSI installations, use the `/l*v` option as shown above.
+2. For enrollment, make sure the Hub URL is accessible from the target computer.
+3. If using a key, check that it is still valid.
+4. For MSI installation logs, add `/l*v .\fleetctrl-install.log` to the install command.
 5. If the UI does not start, make sure Microsoft Edge WebView2 Runtime is
    installed.

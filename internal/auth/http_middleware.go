@@ -2,9 +2,9 @@ package auth
 
 import (
 	consts "KiskaLE/RustDesk-ID/internal/const"
+	"KiskaLE/RustDesk-ID/internal/registry"
 	"KiskaLE/RustDesk-ID/internal/updater"
 	"KiskaLE/RustDesk-ID/internal/utils"
-	"KiskaLE/RustDesk-ID/internal/registry"
 	"context"
 	"encoding/json"
 	"errors"
@@ -325,7 +325,7 @@ func (t *AuthTransport) RecoverLocked(ctx context.Context) error {
 		req.Header.Set("DPoP", dpop)
 	}
 
-	client := &http.Client{Transport: t.Base, Timeout: 30 * time.Second}
+	client := &http.Client{Transport: t.Base, Timeout: 30 * time.Second, CheckRedirect: tokenClient.CheckRedirect}
 	res, err := client.Do(req)
 	if err != nil {
 		return err

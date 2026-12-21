@@ -21,7 +21,10 @@ import (
 // read/write access. Anonymous and network logons are explicitly denied.
 const pipeSDDL = "D:P(D;;GA;;;AN)(D;;GA;;;NU)(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;IU)"
 
+const adminSDDL = "D:P(D;;GA;;;AN)(D;;GA;;;NU)(A;;GA;;;SY)(A;;GA;;;BA)"
+
 type Server struct {
+	admin    bool
 	handler  *protocol.Handler
 	listener net.Listener
 	clients  chan struct{}
@@ -32,9 +35,19 @@ func New(handler *protocol.Handler) *Server {
 	return &Server{handler: handler, clients: make(chan struct{}, protocol.MaxClients)}
 }
 
+func NewAdmin(handler *protocol.Handler) *Server {
+	s := New(handler)
+	s.admin = true
+	return s
+}
+
 func (s *Server) Serve(ctx context.Context) error {
-	listener, err := winio.ListenPipe(protocol.PipeName, &winio.PipeConfig{
-		SecurityDescriptor: pipeSDDL,
+	name, acl := protocol.PipeName, pipeSDDL
+	if s.admin {
+		name, acl = protocol.AdminPipeName, adminSDDL
+	}
+	listener, err := winio.ListenPipe(name, &winio.PipeConfig{
+		SecurityDescriptor: acl,
 		MessageMode:        false,
 		InputBufferSize:    protocol.MaxMessage,
 		OutputBufferSize:   protocol.MaxMessage,
@@ -83,6 +96,10 @@ func (s *Server) serveClient(ctx context.Context, conn net.Conn) {
 	if json.Unmarshal(payload, &request) != nil {
 		return
 	}
-	response := s.handler.Handle(ctx, request)
+	handle := s.handler.Handle
+	if s.admin {
+		handle = s.handler.HandleAdmin
+	}
+	response := handle(ctx, request)
 	_ = json.NewEncoder(conn).Encode(response)
 }

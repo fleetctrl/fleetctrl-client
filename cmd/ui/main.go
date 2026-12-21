@@ -4,6 +4,8 @@ import (
 	"embed"
 	"log"
 
+	ipcclient "KiskaLE/RustDesk-ID/internal/ipc/client"
+
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
@@ -16,6 +18,10 @@ var assets embed.FS
 
 func main() {
 	backend := NewUIBackend()
+	lockID := "fleetctl-ui-91bf5ebf-3a32-43e9-bd9c-cbcefb58d57c"
+	if ipcclient.Elevated() {
+		lockID += "-admin"
+	}
 	err := wails.Run(&options.App{
 		Title:            "FleetCtrl",
 		Width:            1180,
@@ -29,7 +35,7 @@ func main() {
 		OnStartup:        backend.Startup,
 		Bind:             []any{backend},
 		SingleInstanceLock: &options.SingleInstanceLock{
-			UniqueId: "fleetctl-ui-91bf5ebf-3a32-43e9-bd9c-cbcefb58d57c",
+			UniqueId: lockID,
 			OnSecondInstanceLaunch: func(secondInstanceData options.SecondInstanceData) {
 				wailsruntime.WindowUnminimise(backend.ctx)
 				wailsruntime.WindowShow(backend.ctx)

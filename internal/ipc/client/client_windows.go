@@ -14,6 +14,7 @@ import (
 
 	"github.com/Microsoft/go-winio"
 	"github.com/google/uuid"
+	"golang.org/x/sys/windows"
 )
 
 type Client struct {
@@ -29,11 +30,33 @@ func (c *Client) Call(ctx context.Context, method string, params any, result any
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	conn, err := winio.DialPipeContext(ctx, protocol.PipeName)
+	name := protocol.PipeName
+	if method == "start_enrollment" || method == "cancel_enrollment" || (method == "get_enrollment" && Elevated()) {
+		name = protocol.AdminPipeName
+	}
+	conn, err := winio.DialPipeContext(ctx, name)
 	if err != nil {
 		return fmt.Errorf("service unavailable: %w", err)
 	}
 	defer conn.Close()
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	}
+	if name == protocol.AdminPipeName {
+		// Reject a pipe created by an unprivileged process before sending a key.
+		file, ok := conn.(interface{ Fd() uintptr })
+		if !ok {
+			return fmt.Errorf("cannot verify service pipe")
+		}
+		sd, err := windows.GetSecurityInfo(windows.Handle(file.Fd()), windows.SE_KERNEL_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+		if err != nil {
+			return err
+		}
+		owner, _, err := sd.Owner()
+		if err != nil || owner == nil || (!owner.IsWellKnown(windows.WinLocalSystemSid) && !owner.IsWellKnown(windows.WinBuiltinAdministratorsSid)) {
+			return fmt.Errorf("untrusted service pipe")
+		}
+	}
 	raw, err := json.Marshal(params)
 	if err != nil {
 		return err
@@ -69,3 +92,5 @@ func (c *Client) Call(ctx context.Context, method string, params any, result any
 	}
 	return json.Unmarshal(encoded, result)
 }
+
+func Elevated() bool { return windows.GetCurrentProcessToken().IsElevated() }

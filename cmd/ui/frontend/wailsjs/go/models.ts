@@ -172,6 +172,34 @@ export namespace database {
 
 export namespace protocol {
 	
+	export class EnrollmentStatus {
+	    phase: string;
+	    server_url: string;
+	    name: string;
+	    attempt?: string;
+	    user_code?: string;
+	    verification_uri?: string;
+	    expires_at?: number;
+	    message?: string;
+	    can_manage: boolean;
+
+	    static createFrom(source: any = {}) {
+	        return new EnrollmentStatus(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.phase = source["phase"];
+	        this.server_url = source["server_url"];
+	        this.name = source["name"];
+	        this.attempt = source["attempt"];
+	        this.user_code = source["user_code"];
+	        this.verification_uri = source["verification_uri"];
+	        this.expires_at = source["expires_at"];
+	        this.message = source["message"];
+	        this.can_manage = source["can_manage"];
+	    }
+	}
 	export class Overview {
 	    service_available: boolean;
 	    service_version: string;

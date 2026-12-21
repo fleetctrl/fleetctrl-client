@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"KiskaLE/RustDesk-ID/internal/auth/enrollment"
 	"KiskaLE/RustDesk-ID/internal/database"
 	synccoordinator "KiskaLE/RustDesk-ID/internal/sync"
 
@@ -76,4 +77,26 @@ func TestOverviewNeverExposesServerCredentialsOrPath(t *testing.T) {
 	overview := response.Result.(Overview)
 	require.Equal(t, "https://fleet.example.test", overview.ServerURL)
 	require.NotNil(t, overview.LastSuccess)
+}
+
+func TestOnlyAdminPipeCanManageEnrollment(t *testing.T) {
+	controller, err := enrollment.New(t.Context(), enrollment.Config{Name: "PC", ServerURL: "https://hub/internal/api"}, nil, nil)
+	require.NoError(t, err)
+	handler := &Handler{Enrollment: controller}
+	req := Request{Version: Version, RequestID: "1", Method: "get_enrollment"}
+	public := handler.Handle(t.Context(), req).Result.(EnrollmentStatus)
+	require.False(t, public.CanManage)
+	require.Equal(t, "https://hub", public.ServerURL)
+	admin := handler.HandleAdmin(t.Context(), req).Result.(EnrollmentStatus)
+	require.True(t, admin.CanManage)
+	require.Equal(t, "https://hub/internal/api", admin.ServerURL)
+	for _, method := range []string{"start_enrollment", "cancel_enrollment", "trigger_sync"} {
+		req.Method = method
+		req.Params = json.RawMessage(`{"url":"https://other.example","key":"sensitive","kind":"full"}`)
+		result := handler.Handle(t.Context(), req)
+		require.False(t, result.OK)
+		raw, _ := json.Marshal(result)
+		require.NotContains(t, string(raw), "sensitive")
+	}
+	require.Equal(t, "idle", controller.Status().Phase)
 }

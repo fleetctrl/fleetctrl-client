@@ -3,7 +3,7 @@
 <!--
   FleetCtrl Client MSI Installer (WiX v4)
 
-  Public properties (settable via CLI, Orca, or installer UI):
+  Public properties (optional, settable via CLI or Orca):
     ENROLL_TOKEN  - Enrollment token for the FleetCtrl server
     SERVER_URL    - FleetCtrl server URL (e.g. https://fleet.example.com)
 
@@ -51,10 +51,6 @@ Version=1.0.0 -o bin/fleetctrl-client.msi -arch x64
     <?endif?>
     <MediaTemplate EmbedCab="yes" />
 
-    <!-- Fresh silent installs must provide configuration; interactive installs collect it
-         in the UI wizard, and upgrades/repairs keep the existing config. -->
-    <Launch Condition="Installed OR WIX_UPGRADE_DETECTED OR REMOVE~=&quot;ALL&quot; OR (ENROLL_TOKEN AND SERVER_URL) OR UILevel &gt;= 4"
-      Message="ENROLL_TOKEN and SERVER_URL properties are required for unattended installations, e.g.: msiexec /i fleetctrl-client.msi ENROLL_TOKEN=&quot;abc123&quot; SERVER_URL=&quot;https://fleet.example.com&quot;" />
     <!-- Guard against quote characters breaking the custom action command lines. -->
     <Launch Condition='NOT ENROLL_TOKEN &gt;&lt; """"'
       Message="ENROLL_TOKEN must not contain quotation marks." />
@@ -64,7 +60,8 @@ Version=1.0.0 -o bin/fleetctrl-client.msi -arch x64
     <!-- ══════════════════════════════════════════════════════════
          Public Properties (UPPERCASE = settable via CLI / Orca)
          ══════════════════════════════════════════════════════════ -->
-    <Property Id="ENROLL_TOKEN" Secure="yes" />
+    <Property Id="ENROLL_TOKEN" Secure="yes" Hidden="yes" />
+    <Property Id="InstallServiceCA" Hidden="yes" />
     <Property Id="SERVER_URL" Secure="yes" />
     <Property Id="INSTALLER_LOG_PATH" Secure="yes" />
     <Property Id="PRESERVE_DEVICE_DATA" Value="1" Secure="yes" />
@@ -97,6 +94,13 @@ Version=1.0.0 -o bin/fleetctrl-client.msi -arch x64
             Name="client.exe"
             KeyPath="yes" />
         </Component>
+        <!-- The service and interactive CLI share the same signed executable. -->
+        <Component Id="CliExeComp" Guid="0aaf4116-22e3-48d3-8327-7660d2130829" Bitness="always64">
+          <File Id="CliExe" Source="$(sys.SOURCEFILEDIR)..\bin\fleetctrl-client.exe"
+            Name="fleetctrl.exe" KeyPath="yes" />
+          <Environment Id="FleetCtrlPath" Name="PATH" Value="[INSTALLDIR]"
+            Action="set" Part="last" System="yes" />
+        </Component>
         <Component Id="UIExeComp" Guid="d4adf86e-bf48-4607-aa0e-a0fe18d7e78d" Bitness="always64">
           <File Id="UIExe"
             Source="$(sys.SOURCEFILEDIR)..\bin\fleetctrl-ui.exe"
@@ -127,6 +131,7 @@ Version=1.0.0 -o bin/fleetctrl-client.msi -arch x64
 
     <Feature Id="MainFeature" Title="FleetCtrl Client" Level="1">
       <ComponentRef Id="ClientExeComp" />
+      <ComponentRef Id="CliExeComp" />
       <ComponentRef Id="UIExeComp" />
       <ComponentRef Id="StartMenuShortcutComp" />
       <?ifdef UpgradeRank?>
@@ -151,9 +156,9 @@ Version=1.0.0 -o bin/fleetctrl-client.msi -arch x64
       Sequence="execute"
       Value="&quot;[INSTALLDIR]client.exe&quot; install --token &quot;[ENROLL_TOKEN]&quot; --url &quot;[SERVER_URL]&quot; --msi --installer-log &quot;[INSTALLER_LOG_PATH]&quot;" />
 
-    <!-- INSTALL SERVICE: deferred+elevated execution via WixQuietExec64 -->
-    <CustomAction Id="InstallServiceCA"
-      DllEntry="WixQuietExec64"
+    <!-- INSTALL SERVICE: elevated, without logging the enrollment key -->
+    <CustomAction Id="InstallServiceCA" HideTarget="yes"
+      DllEntry="WixSilentExec64"
       BinaryRef="Wix4UtilCA_X64"
       Execute="deferred"
       Impersonate="no"
@@ -252,60 +257,6 @@ Version=1.0.0 -o bin/fleetctrl-client.msi -arch x64
       <Error Id="1722"
         Message="There is a problem with this Windows Installer package. A program run as part of setup did not finish as expected. Review the FleetCtrl installer log at [INSTALLER_LOG_PATH].{{ Action [2], location: [3], command: [4]}}" />
 
-      <!-- Custom configuration dialog for Token & URL -->
-      <Dialog Id="FleetCtrlConfigDlg" Width="370" Height="270"
-        Title="FleetCtrl Client - Server Configuration">
-        <!-- Banner area -->
-        <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no"
-          Text="WixUI_Bmp_Banner" />
-        <Control Id="Title" Type="Text" X="15" Y="6" Width="200" Height="15" Transparent="yes"
-          NoPrefix="yes" Text="{\WixUI_Font_Title}Server Configuration" />
-        <Control Id="Description" Type="Text" X="25" Y="23" Width="280" Height="15"
-          Transparent="yes" NoPrefix="yes" Text="Enter enrollment token and server URL." />
-        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
-
-        <Control Id="ServerURLLabel" Type="Text" X="20" Y="65" Width="330" Height="13"
-          NoPrefix="yes" Text="Server URL (e.g. https://fleet.example.com/api):" />
-        <Control Id="ServerURLEdit" Type="Edit" X="20" Y="80" Width="330" Height="18"
-          Property="SERVER_URL" />
-
-        <!-- Enrollment Token input -->
-        <Control Id="TokenLabel" Type="Text" X="20" Y="115" Width="330" Height="13" NoPrefix="yes"
-          Text="Enrollment Token:" />
-        <Control Id="TokenEdit" Type="Edit" X="20" Y="130" Width="330" Height="18"
-          Property="ENROLL_TOKEN" />
-
-        <!-- Bottom buttons -->
-        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
-        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="&amp;Back">
-          <Publish Event="NewDialog" Value="InstallDirDlg" />
-        </Control>
-        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes"
-          Text="&amp;Next">
-          <!-- Validate input: block navigation until both fields are non-empty -->
-          <Publish Event="SpawnDialog" Value="FleetCtrlConfigErrorDlg"
-            Condition="NOT ENROLL_TOKEN OR NOT SERVER_URL" />
-          <!-- When Next is clicked, go to the VerifyReadyDlg -->
-          <Publish Event="NewDialog" Value="VerifyReadyDlg"
-            Condition="ENROLL_TOKEN AND SERVER_URL" />
-        </Control>
-        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes"
-          Text="Cancel">
-          <Publish Event="SpawnDialog" Value="CancelDlg" />
-        </Control>
-      </Dialog>
-
-      <!-- Validation error dialog shown when token/URL are missing -->
-      <Dialog Id="FleetCtrlConfigErrorDlg" Width="300" Height="110"
-        Title="FleetCtrl Client" NoMinimize="yes">
-        <Control Id="Text" Type="Text" X="20" Y="20" Width="260" Height="40" NoPrefix="yes"
-          Text="Please enter both the enrollment token and the server URL before continuing." />
-        <Control Id="OK" Type="PushButton" X="122" Y="80" Width="56" Height="17" Default="yes"
-          Cancel="yes" Text="OK">
-          <Publish Event="EndDialog" Value="Return" />
-        </Control>
-      </Dialog>
-
       <Dialog Id="FleetCtrlUninstallOptionsDlg" Width="370" Height="270"
         Title="FleetCtrl Client - Uninstall Options">
         <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no"
@@ -338,22 +289,9 @@ Version=1.0.0 -o bin/fleetctrl-client.msi -arch x64
         </Control>
       </Dialog>
 
-      <!-- Hook into the standard dialog sequence: InstallDirDlg -> FleetCtrlConfigDlg ->
-      VerifyReadyDlg -->
-
-      <!-- Skip config dialog if it's an upgrade -->
-      <Publish Dialog="InstallDirDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg"
-        Order="5" Condition="WIX_UPGRADE_DETECTED" />
-      <Publish Dialog="InstallDirDlg" Control="Next" Event="NewDialog" Value="FleetCtrlConfigDlg"
-        Order="6" Condition="NOT WIX_UPGRADE_DETECTED" />
-
       <Publish Dialog="MaintenanceTypeDlg" Control="RemoveButton" Event="NewDialog"
         Value="FleetCtrlUninstallOptionsDlg" Order="5" Condition="1" />
 
-      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="InstallDirDlg"
-        Order="5" Condition="WIX_UPGRADE_DETECTED" />
-      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="FleetCtrlConfigDlg"
-        Order="6" Condition="NOT WIX_UPGRADE_DETECTED" />
       <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="FleetCtrlUninstallOptionsDlg"
         Order="7" Condition="REMOVE~=&quot;ALL&quot; AND NOT WIX_UPGRADE_DETECTED" />
     </UI>

@@ -3,12 +3,22 @@
 import {database} from '../models';
 import {protocol} from '../models';
 
+export function CancelEnrollment(arg1:string):Promise<void>;
+
+export function Elevate():Promise<void>;
+
 export function GetApplicationEvents(arg1:string,arg2:number):Promise<Array<database.AppEvent>>;
+
+export function GetEnrollment():Promise<protocol.EnrollmentStatus>;
 
 export function GetOverview():Promise<protocol.Overview>;
 
 export function GetSyncRun(arg1:string):Promise<database.SyncRun>;
 
 export function ListApplications():Promise<Array<database.ManagedAppState>>;
+
+export function OpenEnrollment(arg1:string):Promise<void>;
+
+export function StartEnrollment(arg1:string,arg2:string):Promise<protocol.EnrollmentStatus>;
 
 export function TriggerSync(arg1:string):Promise<database.SyncRun>;
