@@ -30,7 +30,6 @@ type ApplicationSyncResult struct {
 
 func (ms *MainService) SyncComputerOnce(ctx context.Context) (ComputerSyncResult, error) {
 	result := ComputerSyncResult{}
-	rustdeskID, rustdeskErr := utils.GetRustDeskID()
 	computerName, err := utils.GetComputerName()
 	if err != nil {
 		return result, fmt.Errorf("read computer name: %w", err)
@@ -40,12 +39,13 @@ func (ms *MainService) SyncComputerOnce(ctx context.Context) (ComputerSyncResult
 	osVersion, _ := utils.GetComputerOSVersion()
 	loginUser, _ := utils.GetCurrentUser()
 	intuneID, _ := utils.GetIntuneID()
-	if rustdeskErr != nil {
-		utils.Errorf("Failed to read RustDesk ID: %v", rustdeskErr)
-	}
 	hardware, hardwareErr := utils.GetComputerHardware(ctx)
 	if hardwareErr != nil {
 		return result, fmt.Errorf("read hardware inventory: %w", hardwareErr)
+	}
+	rustdeskID, err := utils.GetRustDeskID(ctx)
+	if err != nil {
+		utils.Errorf("Failed to read RustDesk ID: %v", err)
 	}
 	computer := models.Computer{
 		Name: computerName, RustdeskID: rustdeskID, IP: computerIP, OS: osName,
