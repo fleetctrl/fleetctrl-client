@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"KiskaLE/RustDesk-ID/internal/desktop"
 	ipcclient "KiskaLE/RustDesk-ID/internal/ipc/client"
 	"KiskaLE/RustDesk-ID/internal/ipc/protocol"
 )
@@ -19,7 +18,7 @@ import (
 func enrollCommand(args []string) error {
 	flags := flag.NewFlagSet("fleetctrl enroll", flag.ContinueOnError)
 	endpoint := flags.String("url", "", "Adresa Hubu (výchozí je uložená adresa)")
-	key := flags.String("key", "", "Registrační klíč, - pro čtení ze standardního vstupu. Bez klíče se otevře prohlížeč.")
+	key := flags.String("key", "", "Registrační klíč, - pro čtení ze standardního vstupu. Bez klíče se zobrazí odkaz pro schválení.")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -77,7 +76,7 @@ func enrollCommand(args []string) error {
 	}
 	attempt := state.Attempt
 	fmt.Printf("Počítač %s • %s\n", state.Name, state.ServerURL)
-	opened := false
+	linkShown := false
 	lastMessage := ""
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
@@ -96,12 +95,9 @@ func enrollCommand(args []string) error {
 		case "failed", "cancelled":
 			return errors.New(state.Message)
 		case "pending":
-			if !opened {
-				fmt.Printf("Zkontrolujte název počítače a v prohlížeči zadejte kód %s (platí do %s).\n%s\n", state.Code, time.UnixMilli(state.ExpiresAt).Format("15:04:05"), state.URI)
-				if desktop.OpenBrowser(state.URI) != nil {
-					fmt.Fprintln(os.Stderr, "Otevřete uvedený odkaz na důvěryhodném zařízení.")
-				}
-				opened = true
+			if !linkShown {
+				fmt.Printf("Otevřete odkaz na důvěryhodném zařízení, zkontrolujte název počítače a zadejte kód %s (platí do %s).\n%s\n", state.Code, time.UnixMilli(state.ExpiresAt).Format("15:04:05"), state.URI)
+				linkShown = true
 			}
 		}
 		select {

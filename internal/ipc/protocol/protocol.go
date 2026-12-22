@@ -54,14 +54,15 @@ type Ping struct {
 }
 
 type Overview struct {
-	ServiceAvailable bool              `json:"service_available"`
-	ServiceVersion   string            `json:"service_version"`
-	ServerURL        string            `json:"server_url"`
-	CurrentRun       *database.SyncRun `json:"current_run,omitempty"`
-	LastAttempt      *database.SyncRun `json:"last_attempt,omitempty"`
-	LastSuccess      *database.SyncRun `json:"last_success,omitempty"`
-	LastError        *database.SyncRun `json:"last_error,omitempty"`
-	CheckedAt        time.Time         `json:"checked_at"`
+	RecentRuns       []database.SyncRun `json:"recent_runs,omitempty"`
+	ServiceAvailable bool               `json:"service_available"`
+	ServiceVersion   string             `json:"service_version"`
+	ServerURL        string             `json:"server_url"`
+	CurrentRun       *database.SyncRun  `json:"current_run,omitempty"`
+	LastAttempt      *database.SyncRun  `json:"last_attempt,omitempty"`
+	LastSuccess      *database.SyncRun  `json:"last_success,omitempty"`
+	LastError        *database.SyncRun  `json:"last_error,omitempty"`
+	CheckedAt        time.Time          `json:"checked_at"`
 }
 
 type TriggerSyncParams struct {

@@ -12,6 +12,7 @@ export interface SyncRun {
 }
 
 export interface Overview {
+  recent_runs?: SyncRun[]
   service_available: boolean
   service_version: string
   server_url: string

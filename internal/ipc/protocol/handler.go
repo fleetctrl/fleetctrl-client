@@ -104,6 +104,16 @@ func (h *Handler) handle(ctx context.Context, request Request, admin bool) Respo
 		overview := Overview{ServiceAvailable: true, ServiceVersion: consts.Version, ServerURL: publicServerURL(serverURL), CheckedAt: time.Now().UTC()}
 		for i := range runs {
 			run := runs[i]
+			if i < 20 {
+				// Keep the activity feed small. Full diagnostics remain available by run ID.
+				summary := run
+				summary.DetailsJSON = ""
+				const maxErrorBytes = 2048
+				if len(summary.ErrorMessage) > maxErrorBytes {
+					summary.ErrorMessage = strings.ToValidUTF8(summary.ErrorMessage[:maxErrorBytes], "") + "…"
+				}
+				overview.RecentRuns = append(overview.RecentRuns, summary)
+			}
 			if overview.LastAttempt == nil {
 				overview.LastAttempt = &run
 			}

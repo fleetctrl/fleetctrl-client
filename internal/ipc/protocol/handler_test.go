@@ -3,6 +3,7 @@ package protocol
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -99,4 +100,23 @@ func TestOnlyAdminPipeCanManageEnrollment(t *testing.T) {
 		require.NotContains(t, string(raw), "sensitive")
 	}
 	require.Equal(t, "idle", controller.Status().Phase)
+}
+
+func TestOverviewIncludesBoundedRecentRuns(t *testing.T) {
+	runs := make([]database.SyncRun, 21)
+	runs[0] = database.SyncRun{ID: "first", Status: database.SyncRunning, DetailsJSON: "large"}
+	runs[1] = database.SyncRun{ID: "long", ErrorMessage: strings.Repeat("č", 3000)}
+	runs[19] = database.SyncRun{ID: "last", Status: database.SyncError, ErrorMessage: "offline"}
+	runs[20] = database.SyncRun{ID: "older", Status: database.SyncSuccess}
+	handler := &Handler{Repository: &handlerRepo{runs: runs}}
+	response := handler.Handle(t.Context(), Request{Version: Version, RequestID: "one", Method: "get_overview"})
+	require.True(t, response.OK)
+	overview := response.Result.(Overview)
+	require.Len(t, overview.RecentRuns, 20)
+	require.Equal(t, "first", overview.RecentRuns[0].ID)
+	require.Empty(t, overview.RecentRuns[0].DetailsJSON)
+	require.Equal(t, "large", runs[0].DetailsJSON)
+	require.Equal(t, strings.Repeat("č", 1024)+"…", overview.RecentRuns[1].ErrorMessage)
+	require.Equal(t, "offline", overview.RecentRuns[19].ErrorMessage)
+	require.Equal(t, "older", overview.LastSuccess.ID)
 }

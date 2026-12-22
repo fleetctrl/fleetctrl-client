@@ -318,7 +318,9 @@ arguments can appear in process listings and shell history.
 
 For browser approval, check the computer name and enter the displayed code
 in Hub within ten minutes. Only the browser handles the administrator password.
-If the browser cannot open, use the displayed link on a trusted device.
+The browser opens only when you select **Open browser**. For remote setup,
+select **Copy approval link** or copy the URL printed by the CLI and open
+it on a trusted device.
 Press Ctrl+C or select **Cancel** to stop waiting. An active browser request
 can be resumed with `fleetctrl enroll` after closing the terminal.
 

@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1000" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <linearGradient id="sky" x1=".2" y1="0" x2=".35" y2="1">
+      <stop stop-color="#b2c4fa"/><stop offset=".37" stop-color="#dfe4ff"/><stop offset=".64" stop-color="#fff3e7"/><stop offset="1" stop-color="#ffb996"/>
+    </linearGradient>
+    <radialGradient id="sun">
+      <stop stop-color="#ffcd9f"/><stop offset=".46" stop-color="#ffe4d5"/><stop offset="1" stop-color="#ffded6" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="haze" x1=".1" y1=".1" x2=".8" y2=".6">
+      <stop stop-color="#afbdf1"/><stop offset=".55" stop-color="#e4d7f0"/><stop offset="1" stop-color="#ffc0af"/>
+    </linearGradient>
+    <linearGradient id="ridge" x1=".45" y1=".2" x2=".51" y2=".74">
+      <stop stop-color="#6f85e2"/><stop offset=".54" stop-color="#aaa7ec"/><stop offset="1" stop-color="#ebc4df"/>
+    </linearGradient>
+    <linearGradient id="west" x1=".8" y1=".28" x2=".3" y2=".83">
+      <stop stop-color="#b4bef8"/><stop offset=".23" stop-color="#7c8fe0"/><stop offset=".7" stop-color="#4356b6"/><stop offset="1" stop-color="#202d87"/>
+    </linearGradient>
+    <linearGradient id="east" x1=".55" y1=".21" x2=".84" y2=".84">
+      <stop stop-color="#faabb7"/><stop offset=".25" stop-color="#9474cc"/><stop offset=".64" stop-color="#5255bf"/><stop offset="1" stop-color="#263197"/>
+    </linearGradient>
+    <linearGradient id="fold" x1=".15" y1=".02" x2=".86" y2=".57">
+      <stop stop-color="#8094ff"/><stop offset=".28" stop-color="#4c61db"/><stop offset=".7" stop-color="#293baf"/><stop offset="1" stop-color="#142379"/>
+    </linearGradient>
+    <linearGradient id="near" x1=".65" y1=".18" x2=".54" y2=".82">
+      <stop stop-color="#646ede"/><stop offset=".41" stop-color="#2c3da8"/><stop offset="1" stop-color="#131f69"/>
+    </linearGradient>
+  </defs>
+  <rect width="1600" height="1000" fill="url(#sky)"/>
+  <ellipse cx="1360" cy="505" rx="740" ry="500" fill="url(#sun)"/>
+  <path fill="url(#haze)" d="M0 570Q370 390 790 482T1600 420V1000H0Z"/>
+  <path fill="url(#ridge)" d="M0 350C487 382 625 737 1600 512V1000H0Z"/>
+  <path fill="url(#west)" d="M0 456C418 518 587 739 1305 761L1600 1000H0Z"/>
+  <path fill="url(#east)" d="M1600 436C1247 471 1110 730 239 800L0 1000H1600Z"/>
+  <path fill="url(#fold)" d="M0 570C405 596 498 887 1370 874L1600 1000H0Z"/>
+  <path fill="url(#near)" d="M1600 607C1212 631 1207 815 0 985V1000H1600Z"/>
+  <path fill="url(#fold)" d="M1600 737C1240 813 1152 1011 390 1000H1600Z"/>
+</svg>

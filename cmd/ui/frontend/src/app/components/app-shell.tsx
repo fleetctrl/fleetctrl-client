@@ -1,133 +1,221 @@
-import { useEffect, useState, type ReactNode } from 'react'
-
+import { useEffect, useRef } from 'react'
+import {
+  Boxes,
+  CircleCheck,
+  CircleDashed,
+  CircleAlert,
+  Loader,
+  Package,
+  PanelLeft,
+  PanelRight,
+  RefreshCw,
+  Search,
+  X,
+  LayoutGrid,
+} from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { cn } from '@/lib/utils'
-import { Icon } from '@/shared/components/icon'
+import { AppIcon } from '@/features/applications/components/app-icon'
+import {
+  applicationFilters,
+  filterLabels,
+  filterApplications,
+  sourceName,
+  type ApplicationFilter,
+} from '@/features/applications/model'
+import { Wordmark } from '@/shared/components/wordmark'
+import { ThemeSwitcher } from '@/shared/components/theme-switcher'
+import type { ManagedApp } from '@/types'
 
-export type Page = 'overview' | 'applications'
-
-interface AppShellProps {
-  page: Page
-  applicationCount: number
-  canSync: boolean
-  syncing: boolean
-  onNavigate: (page: Page) => void
-  onSync: () => void
-  children: ReactNode
+export type Selection = { filter: ApplicationFilter } | { source: string }
+const filterIcons = {
+  all: LayoutGrid,
+  working: Loader,
+  error: CircleAlert,
+  installed: CircleCheck,
+  not_installed: CircleDashed,
 }
 
-export function AppShell({
-  page,
-  applicationCount,
-  canSync,
-  syncing,
-  onNavigate,
-  onSync,
-  children,
-}: AppShellProps) {
-  const [dark, setDark] = useState(() => document.documentElement.classList.contains('dark'))
+interface SidebarProps {
+  apps: ManagedApp[]
+  selection: Selection
+  select: (selection: Selection) => void
+  service: string
+  commands: () => void
+}
 
-  useEffect(() => {
-    const mq = window.matchMedia('(prefers-color-scheme: dark)')
-    const onChange = (event: MediaQueryListEvent) => {
-      try {
-        if (localStorage.getItem('fleetctrl-theme')) return
-      } catch {}
-      document.documentElement.classList.toggle('dark', event.matches)
-      setDark(event.matches)
-    }
-    mq.addEventListener('change', onChange)
-    return () => mq.removeEventListener('change', onChange)
-  }, [])
-
-  const toggleTheme = () => {
-    const next = !dark
-    setDark(next)
-    document.documentElement.classList.toggle('dark', next)
-    try {
-      localStorage.setItem('fleetctrl-theme', next ? 'dark' : 'light')
-    } catch {}
-  }
-
-  const navigationClass = (active: boolean) => cn(
-    'h-8 w-full justify-start gap-2 rounded-sm border-0 px-2.5 text-xs text-sidebar-foreground',
-    'hover:bg-sidebar-accent hover:text-sidebar-accent-foreground',
-    '[&_.icon]:size-3.5',
-    active && 'bg-sidebar-accent font-medium text-sidebar-accent-foreground',
-  )
-
+export function Sidebar({ apps, selection, select, service, commands }: SidebarProps) {
+  const sources = [...new Set(apps.map((app) => app.installer_type))].sort()
   return (
-    <div className="grid h-screen min-h-[36rem] grid-cols-[13rem_minmax(0,1fr)] overflow-hidden max-[760px]:block max-[760px]:h-auto max-[760px]:min-h-screen">
-      <aside className="flex h-screen flex-col border-r border-sidebar-border bg-sidebar p-2 max-[760px]:h-auto max-[760px]:w-full max-[760px]:flex-row max-[760px]:items-center max-[760px]:border-r-0 max-[760px]:border-b max-[760px]:px-2 max-[760px]:py-1.5">
-        <div className="flex h-10 items-center px-2.5 max-[760px]:mr-4 max-[760px]:h-auto max-[760px]:px-0">
-          <strong className="text-sm">FleetCtrl</strong>
-        </div>
-        <p className="mb-1 px-2.5 text-[0.65rem] uppercase tracking-wider text-muted-foreground max-[760px]:hidden">
-          Device
-        </p>
-        <nav className="grid gap-0.5 max-[760px]:ml-auto max-[760px]:flex">
-          <Button
-            variant="ghost"
-            className={navigationClass(page === 'overview')}
-            onClick={() => onNavigate('overview')}
+    <aside className="flex min-h-0 flex-col px-2 text-sidebar-foreground">
+      <button
+        className="rail-button mb-5 border border-input/60 bg-card/55 text-muted-foreground shadow-2xs"
+        onClick={commands}
+      >
+        <Search />
+        Quick find<kbd className="ml-auto">Ctrl K</kbd>
+      </button>
+      <nav aria-label="Filter applications" className="min-h-0 flex-1 overflow-y-auto">
+        <h2 className="rail-label">Applications</h2>
+        {applicationFilters.map((filter) => {
+          const Icon = filterIcons[filter]
+          const count = filterApplications(apps, filter).length
+          return (
+            <button
+              key={filter}
+              className="rail-button"
+              aria-pressed={'filter' in selection && selection.filter === filter}
+              onClick={() => select({ filter })}
+            >
+              <Icon
+                className={
+                  count
+                    ? {
+                        error: 'text-destructive',
+                        working: 'text-primary',
+                        installed: 'text-success',
+                        all: 'text-primary',
+                        not_installed: '',
+                      }[filter]
+                    : ''
+                }
+              />
+              {filterLabels[filter]}
+              <span className="count">{count}</span>
+            </button>
+          )
+        })}
+        {!!sources.length && <h2 className="rail-label mt-5">Installers</h2>}
+        {sources.map((source) => (
+          <button
+            key={source}
+            className="rail-button"
+            aria-pressed={'source' in selection && selection.source === source}
+            onClick={() => select({ source })}
           >
-            <Icon name="grid" />
-            Overview
-          </Button>
-          <Button
-            variant="ghost"
-            className={navigationClass(page === 'applications')}
-            onClick={() => onNavigate('applications')}
-          >
-            <Icon name="apps" />
-            Applications
-            <span className="ml-auto text-muted-foreground max-[760px]:hidden">
-              {applicationCount}
-            </span>
-          </Button>
-        </nav>
-        <div className="mt-auto flex min-w-0 items-center gap-2.5 border-t border-sidebar-border px-2 pt-2 pb-0.5 max-[760px]:hidden">
-          <span className="grid size-6 shrink-0 place-items-center rounded-sm border border-border bg-card text-muted-foreground [&_.icon]:size-3">
-            <Icon name="server" />
-          </span>
-          <div className="min-w-0">
-            <strong className="block truncate text-xs">This device</strong>
-            <span className="block truncate text-[0.65rem] text-muted-foreground">
-              Managed by your organization
-            </span>
-          </div>
-        </div>
-      </aside>
+            {source === 'winget' ? <Boxes /> : <Package />}
+            <span className="truncate">{sourceName(source)}</span>
+            <span className="count">{apps.filter((app) => app.installer_type === source).length}</span>
+          </button>
+        ))}
+      </nav>
+      <footer className="flex items-center justify-between pt-2 pl-2.5">
+        <span className="flex items-center gap-2 text-xs">
+          <i className="size-1.5 rounded-full bg-current" data-state={service} />
+          {service === 'success' ? 'Service running' : service === 'error' ? 'Unavailable' : 'Connecting…'}
+        </span>
+        <ThemeSwitcher />
+      </footer>
+    </aside>
+  )
+}
 
-      <main className="grid h-screen min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)] max-[760px]:h-auto max-[760px]:min-h-[calc(100vh-3rem)] max-[760px]:grid-rows-[auto_minmax(0,1fr)]">
-        <header className="flex h-12 items-center justify-between gap-4 border-b border-border bg-background px-5 max-[760px]:px-3">
-          <h1 className="m-0 text-sm font-medium">
-            {page === 'overview' ? 'Device status' : 'Application management'}
-          </h1>
-          <div className="flex items-center gap-1.5">
-            <Button
-              variant="ghost"
-              size="icon"
-              className="size-8 rounded-sm text-muted-foreground hover:text-foreground"
-              aria-label={dark ? 'Switch to light mode' : 'Switch to dark mode'}
-              onClick={toggleTheme}
-            >
-              <Icon name={dark ? 'sun' : 'moon'} className="size-3.5" />
-            </Button>
-            <Button
-              size="sm"
-              disabled={syncing || !canSync}
-              onClick={onSync}
-            >
-              <Icon name="sync" className={cn('size-3.5', syncing && 'animate-spin')} />
-              {syncing ? 'Syncing…' : 'Sync now'}
-            </Button>
-          </div>
-        </header>
-        <div className="min-h-0 overflow-y-auto [scrollbar-color:color-mix(in_oklch,var(--muted-foreground)_45%,transparent)_transparent] [scrollbar-width:thin] max-[760px]:overflow-visible">
-          {children}
+interface ToolbarProps {
+  tabs: ManagedApp[]
+  current?: ManagedApp
+  activate: (id: string) => void
+  close: (id: string) => void
+  sidebar: boolean
+  toggleSidebar: () => void
+  panels: boolean
+  togglePanels: () => void
+  commands: () => void
+  syncing: boolean
+  sync?: () => void
+}
+
+export function Toolbar({
+  tabs,
+  current,
+  activate,
+  close,
+  sidebar,
+  toggleSidebar,
+  panels,
+  togglePanels,
+  commands,
+  syncing,
+  sync,
+}: ToolbarProps) {
+  const selected = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    selected.current?.scrollIntoView({ inline: 'nearest', block: 'nearest' })
+  }, [current?.release_id, tabs.length, sidebar])
+  return (
+    <header className="col-span-full flex min-w-0 items-center gap-2">
+      <div
+        className={sidebar ? 'flex w-[var(--rail)] shrink-0 items-center justify-between pl-3' : 'shrink-0'}
+      >
+        {sidebar && <Wordmark />}
+        <Button
+          size="icon"
+          variant="ghost"
+          aria-label="Toggle sidebar"
+          title="Toggle sidebar"
+          aria-expanded={sidebar}
+          onClick={toggleSidebar}
+        >
+          <PanelLeft />
+        </Button>
+      </div>
+      {!sidebar && (
+        <Button
+          size="icon"
+          variant="ghost"
+          aria-label="Quick find"
+          title="Quick find (Ctrl K)"
+          onClick={commands}
+        >
+          <Search />
+        </Button>
+      )}
+      <nav
+        aria-label="Open tabs"
+        className="flex min-w-0 flex-1 gap-1 overflow-x-auto py-1 [scrollbar-width:thin]"
+      >
+        <div ref={!current ? selected : null} className="session" data-active={!current}>
+          <button onClick={() => activate('')} aria-current={!current ? 'page' : undefined}>
+            <LayoutGrid className="size-4 text-primary" />
+            Applications
+          </button>
         </div>
-      </main>
-    </div>
+        {tabs.map((app) => {
+          const active = app === current
+          return (
+            <div key={app.release_id} ref={active ? selected : null} className="session" data-active={active}>
+              <button
+                aria-current={active ? 'page' : undefined}
+                title={app.display_name}
+                onClick={() => activate(app.release_id)}
+              >
+                <AppIcon app={app} size={17} />
+                <span className="max-w-32 truncate">{app.display_name}</span>
+              </button>
+              <button
+                aria-label={'Close ' + app.display_name}
+                title="Close tab (Ctrl W)"
+                onClick={() => close(app.release_id)}
+              >
+                <X size={14} />
+              </button>
+            </div>
+          )
+        })}
+      </nav>
+      {!sidebar && <ThemeSwitcher />}
+      <Button
+        size="icon"
+        variant="ghost"
+        aria-label="Toggle device and sync activity"
+        title="Device and sync activity"
+        aria-expanded={panels}
+        onClick={togglePanels}
+      >
+        <PanelRight />
+      </Button>
+      <Button size="sm" className="mr-1 min-w-27 text-[13px]" disabled={!sync} onClick={sync}>
+        <RefreshCw className={syncing ? 'animate-spin' : ''} />
+        {syncing ? 'Syncing…' : 'Sync now'}
+      </Button>
+    </header>
   )
 }

@@ -201,6 +201,7 @@ export namespace protocol {
 	    }
 	}
 	export class Overview {
+	    recent_runs?: database.SyncRun[];
 	    service_available: boolean;
 	    service_version: string;
 	    server_url: string;
@@ -217,6 +218,7 @@ export namespace protocol {
 	
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.recent_runs = this.convertValues(source["recent_runs"], database.SyncRun);
 	        this.service_available = source["service_available"];
 	        this.service_version = source["service_version"];
 	        this.server_url = source["server_url"];
