@@ -1,23 +1,9 @@
 package models
 
-import (
-	"encoding/json"
-)
-
 type Task struct {
-	ID        string          `json:"id"`
-	Status    string          `json:"status"`
-	Task      string          `json:"task"`
-	TaskData  json.RawMessage `json:"task_data"`
-	CreatedAt float64         `json:"created_at"`
-}
-
-type SetPasswordTask struct {
-	Password string `json:"password"`
-}
-
-type SetNetworkStringTask struct {
-	NetworkString string `json:"networkString"`
+	ID     string `json:"id"`
+	Status string `json:"status"`
+	Task   string `json:"task"`
 }
 
 type Win32Release struct {
@@ -91,8 +77,8 @@ type TaskResponse struct {
 }
 
 type Computer struct {
+	RustdeskID string    `json:"rustdesk_id,omitempty"`
 	Name       string    `json:"name"`
-	RustdeskID string    `json:"rustdesk_id"`
 	IP         string    `json:"ip"`
 	OS         string    `json:"os"`
 	OSVersion  string    `json:"os_version"`
