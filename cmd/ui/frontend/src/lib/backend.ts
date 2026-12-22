@@ -1,4 +1,4 @@
-import type { AppEvent, ManagedApp, Overview, SyncRun } from '../types'
+import type { AppEvent, EnrollmentStatus, ManagedApp, Overview, SyncRun } from '../types'
 
 function backend() {
   const api = window.go?.main?.UIBackend
@@ -21,6 +21,13 @@ const demoOverview: Overview = {
   last_success: { id: 'run-demo', kind: 'full', trigger: 'automatic', status: 'success', started_at: minutesAgo(4), completed_at: minutesAgo(4), created_at: minutesAgo(4) }
 }
 const demoBackend = {
+  GetEnrollment: async (): Promise<EnrollmentStatus> => ({
+    phase: 'enrolled', server_url: demoOverview.server_url, name: 'Demo', can_manage: false,
+  }),
+  StartEnrollment: async () => demoBackend.GetEnrollment(),
+  CancelEnrollment: async () => {},
+  OpenEnrollment: async () => {},
+  Elevate: async () => {},
   GetOverview: async () => demoOverview,
   ListApplications: async () => demoApps,
   TriggerSync: async (_kind: string) => demoOverview.last_attempt as SyncRun,
@@ -32,6 +39,11 @@ const demoBackend = {
 }
 
 export const api = {
+  enrollment: () => backend().GetEnrollment(),
+  enroll: (url: string, key: string) => backend().StartEnrollment(url, key),
+  cancelEnrollment: (attempt: string) => backend().CancelEnrollment(attempt),
+  openEnrollment: (attempt: string) => backend().OpenEnrollment(attempt),
+  elevate: () => backend().Elevate(),
   overview: (): Promise<Overview> => backend().GetOverview(),
   applications: (): Promise<ManagedApp[]> => backend().ListApplications(),
   triggerSync: (): Promise<SyncRun> => backend().TriggerSync('full'),

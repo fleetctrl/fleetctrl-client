@@ -12,6 +12,7 @@ export interface SyncRun {
 }
 
 export interface Overview {
+  recent_runs?: SyncRun[]
   service_available: boolean
   service_version: string
   server_url: string
@@ -50,11 +51,28 @@ export interface AppEvent {
   created_at: string
 }
 
+export interface EnrollmentStatus {
+  phase: 'idle' | 'starting' | 'pending' | 'saving' | 'failed' | 'cancelled' | 'enrolled'
+  name: string
+  server_url: string
+  can_manage: boolean
+  attempt?: string
+  user_code?: string
+  verification_uri?: string
+  expires_at?: number
+  message?: string
+}
+
 declare global {
   interface Window {
     go?: {
       main?: {
         UIBackend?: {
+          GetEnrollment(): Promise<EnrollmentStatus>
+          StartEnrollment(url: string, key: string): Promise<EnrollmentStatus>
+          CancelEnrollment(attempt: string): Promise<void>
+          OpenEnrollment(attempt: string): Promise<void>
+          Elevate(): Promise<void>
           GetOverview(): Promise<Overview>
           ListApplications(): Promise<ManagedApp[]>
           TriggerSync(kind: string): Promise<SyncRun>

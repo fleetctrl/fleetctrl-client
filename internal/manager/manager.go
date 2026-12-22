@@ -2,9 +2,9 @@ package manager
 
 import (
 	"KiskaLE/RustDesk-ID/internal/auth"
+	"KiskaLE/RustDesk-ID/internal/auth/enrollment"
 	consts "KiskaLE/RustDesk-ID/internal/const"
 	"KiskaLE/RustDesk-ID/internal/registry"
-	"KiskaLE/RustDesk-ID/internal/utils"
 	"errors"
 	"fmt"
 	"io"
@@ -20,22 +20,6 @@ import (
 	"golang.org/x/sys/windows/svc/mgr"
 )
 
-func sanitizeServerURL(serverURL string) string {
-	serverURL = strings.TrimSpace(serverURL)
-	serverURL = strings.ReplaceAll(serverURL, `"`, "")
-	serverURL = strings.TrimRight(serverURL, "/")
-	if serverURL != "" && !strings.HasPrefix(serverURL, "http://") && !strings.HasPrefix(serverURL, "https://") {
-		serverURL = "https://" + serverURL
-	}
-	return serverURL
-}
-
-func sanitizeEnrollToken(token string) string {
-	token = strings.TrimSpace(token)
-	token = strings.ReplaceAll(token, `"`, "")
-	return token
-}
-
 func RemoveService(preserveDeviceID bool) error {
 	// Nastavení verze na 0
 	if err := registry.SetRegisteryValue(winreg.LOCAL_MACHINE, consts.RegisteryRootKey, "version", registry.RegistryValue{Type: registry.RegistryString, Value: "0"}); err != nil {
@@ -43,6 +27,9 @@ func RemoveService(preserveDeviceID bool) error {
 	}
 
 	if !preserveDeviceID {
+		if err := registry.DeleteRegisteryValue(winreg.LOCAL_MACHINE, consts.RegisteryRootKey, "server_url"); err != nil {
+			return err
+		}
 		if err := registry.DeleteRegisteryValue(winreg.LOCAL_MACHINE, consts.RegisteryRootKey, consts.DeviceIDValueName); err != nil {
 			log.Printf("Chyba při mazání DeviceID z registry: %v", err)
 		}
@@ -125,28 +112,28 @@ func RemoveService(preserveDeviceID bool) error {
 }
 
 func InstallService(enrollToken string, serverURL string, isMSI bool) error {
-	serverURL = sanitizeServerURL(serverURL)
-	enrollToken = sanitizeEnrollToken(enrollToken)
-	if serverURL == "" || enrollToken == "" {
-		return errors.New("missing enrollment token or server URL")
+	enrollToken = strings.TrimSpace(enrollToken)
+	saved, err := auth.SavedEndpoint()
+	if err != nil {
+		return err
 	}
-
-	pingOK := false
-	for i := 0; i < 3; i++ {
-		ping, err := utils.Ping(serverURL)
-		if err == nil && ping {
-			pingOK = true
-			log.Printf("Server %s je dostupný.", serverURL)
-			break
-		}
-		log.Printf("Navázání připojení k serveru selhalo. Pokus %d/3.", i+1)
-		time.Sleep(time.Duration(i+1) * time.Second)
+	_, registered, err := auth.LoadDeviceID()
+	if err != nil {
+		return err
 	}
-	if !pingOK {
-		if !isMSI {
-			return errors.New("Navazání připojení k serveru selhalo.")
+	if strings.TrimSpace(serverURL) != "" {
+		serverURL, err = enrollment.Endpoint(serverURL)
+		if err != nil {
+			return err
 		}
-		utils.Error("server není dostupný, zápis zařízení provede služba po startu")
+		if registered && saved != "" && saved != serverURL {
+			return errors.New("registrované zařízení nelze přepnout na jiný Hub")
+		}
+	} else {
+		serverURL = saved
+	}
+	if enrollToken != "" && serverURL == "" {
+		return errors.New("pro automatickou registraci zadejte také adresu Hubu")
 	}
 
 	m, err := mgr.Connect()
@@ -192,9 +179,14 @@ func InstallService(enrollToken string, serverURL string, isMSI bool) error {
 		return errors.New("chyba při nastavování hodnoty v registru: " + err.Error())
 	}
 
-	var serverURLKey = registry.RegistryValue{Type: registry.RegistryString, Value: serverURL}
-	if err := registry.SetRegisteryValue(winreg.LOCAL_MACHINE, consts.RegisteryRootKey, "server_url", serverURLKey); err != nil {
-		return errors.New("chyba při nastavování hodnoty server_url v registru: " + err.Error())
+	if serverURL != "" && saved != serverURL {
+		store := auth.MachineStore{}
+		if err := store.ClearPending(); err != nil {
+			return err
+		}
+		if err := store.SaveEndpoint(serverURL); err != nil {
+			return err
+		}
 	}
 
 	if isMSI {
@@ -206,8 +198,10 @@ func InstallService(enrollToken string, serverURL string, isMSI bool) error {
 
 	// Enrollment se provádí ve službě po startu (s opakovanými pokusy), aby
 	// instalace nezávisela na dostupnosti serveru a platnosti tokenu.
-	if err := auth.SavePendingEnrollToken(enrollToken); err != nil {
-		return errors.New("chyba při ukládání enrollment tokenu: " + err.Error())
+	if !registered && enrollToken != "" {
+		if err := auth.SavePendingEnrollToken(enrollToken); err != nil {
+			return errors.New("chyba při ukládání enrollment tokenu: " + err.Error())
+		}
 	}
 
 	if !isMSI {

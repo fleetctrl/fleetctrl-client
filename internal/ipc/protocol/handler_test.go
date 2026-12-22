@@ -3,9 +3,11 @@ package protocol
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
+	"KiskaLE/RustDesk-ID/internal/auth/enrollment"
 	"KiskaLE/RustDesk-ID/internal/database"
 	synccoordinator "KiskaLE/RustDesk-ID/internal/sync"
 
@@ -76,4 +78,45 @@ func TestOverviewNeverExposesServerCredentialsOrPath(t *testing.T) {
 	overview := response.Result.(Overview)
 	require.Equal(t, "https://fleet.example.test", overview.ServerURL)
 	require.NotNil(t, overview.LastSuccess)
+}
+
+func TestOnlyAdminPipeCanManageEnrollment(t *testing.T) {
+	controller, err := enrollment.New(t.Context(), enrollment.Config{Name: "PC", ServerURL: "https://hub/internal/api"}, nil, nil)
+	require.NoError(t, err)
+	handler := &Handler{Enrollment: controller}
+	req := Request{Version: Version, RequestID: "1", Method: "get_enrollment"}
+	public := handler.Handle(t.Context(), req).Result.(EnrollmentStatus)
+	require.False(t, public.CanManage)
+	require.Equal(t, "https://hub", public.ServerURL)
+	admin := handler.HandleAdmin(t.Context(), req).Result.(EnrollmentStatus)
+	require.True(t, admin.CanManage)
+	require.Equal(t, "https://hub/internal/api", admin.ServerURL)
+	for _, method := range []string{"start_enrollment", "cancel_enrollment", "trigger_sync"} {
+		req.Method = method
+		req.Params = json.RawMessage(`{"url":"https://other.example","key":"sensitive","kind":"full"}`)
+		result := handler.Handle(t.Context(), req)
+		require.False(t, result.OK)
+		raw, _ := json.Marshal(result)
+		require.NotContains(t, string(raw), "sensitive")
+	}
+	require.Equal(t, "idle", controller.Status().Phase)
+}
+
+func TestOverviewIncludesBoundedRecentRuns(t *testing.T) {
+	runs := make([]database.SyncRun, 21)
+	runs[0] = database.SyncRun{ID: "first", Status: database.SyncRunning, DetailsJSON: "large"}
+	runs[1] = database.SyncRun{ID: "long", ErrorMessage: strings.Repeat("č", 3000)}
+	runs[19] = database.SyncRun{ID: "last", Status: database.SyncError, ErrorMessage: "offline"}
+	runs[20] = database.SyncRun{ID: "older", Status: database.SyncSuccess}
+	handler := &Handler{Repository: &handlerRepo{runs: runs}}
+	response := handler.Handle(t.Context(), Request{Version: Version, RequestID: "one", Method: "get_overview"})
+	require.True(t, response.OK)
+	overview := response.Result.(Overview)
+	require.Len(t, overview.RecentRuns, 20)
+	require.Equal(t, "first", overview.RecentRuns[0].ID)
+	require.Empty(t, overview.RecentRuns[0].DetailsJSON)
+	require.Equal(t, "large", runs[0].DetailsJSON)
+	require.Equal(t, strings.Repeat("č", 1024)+"…", overview.RecentRuns[1].ErrorMessage)
+	require.Equal(t, "offline", overview.RecentRuns[19].ErrorMessage)
+	require.Equal(t, "older", overview.LastSuccess.ID)
 }

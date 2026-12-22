@@ -3,12 +3,12 @@ package main
 import (
 	"KiskaLE/RustDesk-ID/internal/apps"
 	"KiskaLE/RustDesk-ID/internal/auth"
+	"KiskaLE/RustDesk-ID/internal/auth/enrollment"
 	consts "KiskaLE/RustDesk-ID/internal/const"
 	"KiskaLE/RustDesk-ID/internal/database"
 	"KiskaLE/RustDesk-ID/internal/ipc/protocol"
 	ipcserver "KiskaLE/RustDesk-ID/internal/ipc/server"
 	"KiskaLE/RustDesk-ID/internal/manager"
-	"KiskaLE/RustDesk-ID/internal/registry"
 	"KiskaLE/RustDesk-ID/internal/service"
 	synccoordinator "KiskaLE/RustDesk-ID/internal/sync"
 	"KiskaLE/RustDesk-ID/internal/updater"
@@ -18,7 +18,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net/http"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -26,226 +25,121 @@ import (
 	"time"
 
 	"golang.org/x/sys/windows"
-	winreg "golang.org/x/sys/windows/registry"
 	"golang.org/x/sys/windows/svc"
 )
 
 type serviceHandler struct{}
 
 func (s *serviceHandler) Execute(args []string, r <-chan svc.ChangeRequest, changes chan<- svc.Status) (bool, uint32) {
-	// Mark service as running and accept Stop/Shutdown
-	changes <- svc.Status{
-		State:   svc.Running,
-		Accepts: svc.AcceptStop | svc.AcceptShutdown,
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	running := svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
+	changes <- running
+	done := make(chan error, 1)
+	go func() { done <- runService(ctx) }()
+	for {
+		select {
+		case c := <-r:
+			switch c.Cmd {
+			case svc.Interrogate:
+				changes <- running
+			case svc.Stop, svc.Shutdown:
+				changes <- svc.Status{State: svc.StopPending}
+				cancel()
+				<-done
+				return false, 0
+			}
+		case err := <-done:
+			utils.Errorf("Service stopped: %v", err)
+			return false, 1
+		}
 	}
+}
 
-	ticker := time.NewTicker(30 * time.Second)
-	defer ticker.Stop()
-
-	serverURL, err := registry.GetRegisteryValue(winreg.LOCAL_MACHINE, consts.RegisteryRootKey, "server_url")
-	if err != nil {
-		log.Fatalln("error getting key from registry: ", err)
-	}
-
-	// Initialize services
+func runService(ctx context.Context) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	if err := database.Init(); err != nil {
-		utils.Errorf("Failed to initialize database: %v", err)
+		return err
 	}
 	defer database.Close()
-
-	as := auth.NewAuthService(serverURL)
-	ms := service.NewMainService(as, serverURL, nil)
-	deviceID, hasDeviceID, err := auth.LoadDeviceID()
+	controller, err := auth.NewEnrollment(ctx)
 	if err != nil {
-		log.Fatalln("error getting device ID from registry: ", err)
+		return err
 	}
-	if !hasDeviceID {
-		pendingToken, tokFound, tokErr := auth.LoadPendingEnrollToken()
-		if tokErr != nil || !tokFound || pendingToken == "" {
-			log.Fatalln("DeviceID is missing and no pending enrollment token exists. Re-enroll or reinstall the client.")
-		}
-
-		delay := 5 * time.Second
-		const maxDelay = 15 * time.Minute
-
-		for {
-			ok, perr := utils.Ping(serverURL)
-			var enrolled bool
-			if perr == nil && ok {
-				enrollment, eerr := as.Enroll(pendingToken)
-				if eerr == nil && enrollment.DeviceID != "" {
-					if serr := auth.SaveDeviceID(enrollment.DeviceID); serr != nil {
-						utils.Errorf("failed to save DeviceID: %v", serr)
-					} else if serr := auth.SaveRefershToken(enrollment.Tokens.RefreshToken, consts.ProgramDataDir+"/tokens", "refresh_token.txt"); serr != nil {
-						utils.Errorf("failed to save refresh token after enrollment: %v", serr)
-					} else {
-						if cerr := auth.ClearPendingEnrollToken(); cerr != nil {
-							utils.Errorf("failed to clear pending enrollment token: %v", cerr)
-						}
-					}
-					deviceID = enrollment.DeviceID
-					enrolled = true
-				} else {
-					utils.Errorf("enrollment attempt failed: %v", eerr)
-				}
-			} else {
-				utils.Errorf("server unreachable during enrollment: %v", perr)
-			}
-			if enrolled {
-				break
-			}
-
-			utils.Infof("Retrying enrollment in %v...", delay)
-			select {
-			case c := <-r:
-				switch c.Cmd {
-				case svc.Stop, svc.Shutdown:
-					changes <- svc.Status{State: svc.StopPending}
-					return false, 0
-				case svc.Interrogate:
-					changes <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
-				}
-			case <-time.After(delay):
-			}
-			delay *= 2
-			if delay > maxDelay {
-				delay = maxDelay
-			}
-		}
+	handler := &protocol.Handler{Repository: database.DefaultRepository(), Enrollment: controller}
+	stopped := make(chan error, 2)
+	for _, pipe := range []*ipcserver.Server{ipcserver.New(handler), ipcserver.NewAdmin(handler)} {
+		go func() { stopped <- pipe.Serve(ctx) }()
 	}
-
-	var registered bool
-	delay := 5 * time.Second
-	const maxDelay = 15 * time.Minute
-
-	// Connection and enrollment check loop with exponential backoff
-	for {
-		// Check connection
-		ok, err := utils.Ping(serverURL)
-		if err != nil {
-			utils.Errorf("Ping error: %v", err)
-		} else if !ok {
-			utils.Info("Ping failed: server unhealthy")
-		} else {
-			// Connection is good, check enrollment
-			registered, err = as.IsEnrolled(deviceID)
-			if err == nil {
-				// Success
-				break
-			}
-			utils.Errorf("Error checking enrollment: %v", err)
-		}
-
-		utils.Infof("Retrying in %v...", delay)
-
-		// wait with backoff, but allow Stop/Shutdown
-		select {
-		case c := <-r:
-			switch c.Cmd {
-			case svc.Stop, svc.Shutdown:
-				changes <- svc.Status{State: svc.StopPending}
-				return false, 0
-			case svc.Interrogate:
-				changes <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
-			}
-		case <-time.After(delay):
-			delay *= 2
-			if delay > maxDelay {
-				delay = maxDelay
-			}
-		}
-	}
-
-	if !registered {
-		log.Fatalln("This computer is not registered on the server.")
-	}
-
-	utils.Info("Is computer registered: ", registered)
-	var tokens auth.Tokens
-
-	// load refresh token and refresh access token
-	if rt, lerr := auth.LoadRefreshToken(consts.ProgramDataDir+"/tokens", "refresh_token.txt"); lerr == nil && rt != "" {
-		if nt, rerr := as.RefreshTokens(rt); rerr == nil {
-			tokens = nt
-			// uložit nový refresh token po rotaci
-			if err := auth.SaveRefershToken(tokens.RefreshToken, consts.ProgramDataDir+"/tokens", "refresh_token.txt"); err != nil {
-				utils.Error("warning: failed to save refresh token after refresh:", err)
-			}
-		} else {
-			utils.Error("token refresh failed, trying recover:", rerr)
-			if nt, rerr2 := as.RecoverTokens(); rerr2 == nil {
-				tokens = nt
-				if err := auth.SaveRefershToken(tokens.RefreshToken, consts.ProgramDataDir+"/tokens", "refresh_token.txt"); err != nil {
-					utils.Error("warning: failed to save refresh token after recover:", err)
-				}
-			} else {
-				utils.Error("token recover failed:", rerr2)
-			}
-		}
-	} else {
-		utils.Info("refresh token not found, attempting recover without refresh token")
-		if nt, rerr := as.RecoverTokens(); rerr == nil {
-			tokens = nt
-			if err := auth.SaveRefershToken(tokens.RefreshToken, consts.ProgramDataDir+"/tokens", "refresh_token.txt"); err != nil {
-				utils.Error("warning: failed to save refresh token after recover:", err)
-			}
-		} else {
-			utils.Error("token recover failed:", rerr)
-		}
-	}
-
-	ms.Tokens = &tokens
-
-	// Initialize HTTP client with auth middleware (Bearer + DPoP with auto-refresh)
-	auth.InitHTTPClient(as, ms.Tokens, func(nt auth.Tokens) {
-		if err := auth.SaveRefershToken(nt.RefreshToken, consts.ProgramDataDir+"/tokens", "refresh_token.txt"); err != nil {
-			utils.Error("error saving refresh token after refresh:", err)
-		}
-	})
-
-	// Initialize auto-updater
-	updater.InitUpdater(serverURL)
-
-	serviceCtx, cancelService := context.WithCancel(context.Background())
-	defer cancelService()
-	repository := database.DefaultRepository()
-	coordinator := synccoordinator.NewCoordinator(serviceCtx, repository, ms.RunSync)
-	pipeServer := ipcserver.New(&protocol.Handler{
-		Repository: repository, Coordinator: coordinator, ServerURL: serverURL,
-	})
 	go func() {
-		if err := pipeServer.Serve(serviceCtx); err != nil && serviceCtx.Err() == nil {
-			utils.Errorf("UI IPC server stopped: %v", err)
+		select {
+		case <-ctx.Done():
+			return
+		case result := <-controller.Ready():
+			startManagedServices(ctx, handler, controller.Status().ServerURL, result)
 		}
 	}()
-	go ms.StartHeartbeatLoop(serviceCtx)
-	go ms.StartComputerSyncLoop(serviceCtx, coordinator)
-	go ms.StartRustDeskServerTasks()
-	go ms.StartApplicationSyncLoop(serviceCtx, coordinator)
-	go ensureWingetInstalled(serviceCtx)
+	select {
+	case <-ctx.Done():
+		return nil
+	case err := <-stopped:
+		return err
+	}
+}
 
-	for {
-		select {
-		case c := <-r:
-			switch c.Cmd {
-			case svc.Interrogate:
-				// Windows shell sometimes requests status
-				changes <- svc.Status{
-					State:   svc.Running,
-					Accepts: svc.AcceptStop | svc.AcceptShutdown,
-				}
-			case svc.Stop, svc.Shutdown:
-				changes <- svc.Status{State: svc.StopPending}
-				cancelService()
-				return false, 0
-			default:
-				// ignore other commands
-				utils.Errorf("Unknown service command: %d", c.Cmd)
+func startManagedServices(ctx context.Context, handler *protocol.Handler, serverURL string, result enrollment.Result) {
+	as := auth.NewAuthService(serverURL)
+	tokens := result.Tokens
+	save := func(nt auth.Tokens) error {
+		if err := auth.SaveRefershToken(nt.RefreshToken, consts.ProgramDataDir+"/tokens", "refresh_token.txt"); err != nil {
+			utils.Errorf("Failed to save refresh token: %v", err)
+			return err
+		}
+		return nil
+	}
+	// A new enrollment already provided a session. Existing installations verify
+	// their saved identity and refresh or recover it without consuming another key.
+	for delay := 5 * time.Second; tokens.AccessToken == ""; delay = min(delay*2, 15*time.Minute) {
+		registered, err := as.IsEnrolled(result.DeviceID)
+		if registered && err == nil {
+			rt, _ := auth.LoadRefreshToken(consts.ProgramDataDir+"/tokens", "refresh_token.txt")
+			if rt != "" {
+				tokens, err = as.RefreshTokens(rt)
 			}
-		case <-ticker.C:
-			fmt.Println("Service heartbeat...")
+			if rt == "" || err != nil {
+				tokens, err = as.RecoverTokens()
+			}
+			if err == nil {
+				if save(tokens) == nil {
+					if err := (auth.MachineStore{}).ClearPending(); err != nil {
+						utils.Errorf("Cannot clear pending enrollment: %v", err)
+					}
+				}
+				break
+			}
+		}
+		utils.Infof("Waiting for Hub to verify the existing device, retrying in %v", delay)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(delay):
 		}
 	}
+	if ctx.Err() != nil {
+		return
+	}
+	ms := service.NewMainService(as, serverURL, nil)
+	ms.Tokens = &tokens
+	auth.InitHTTPClient(as, ms.Tokens, func(nt auth.Tokens) { save(nt) })
+	updater.InitUpdater(serverURL)
+	coordinator := synccoordinator.NewCoordinator(ctx, handler.Repository, ms.RunSync)
+	handler.EnableSync(coordinator)
+	go ms.StartHeartbeatLoop(ctx)
+	go ms.StartComputerSyncLoop(ctx, coordinator)
+	go ms.StartRustDeskServerTasks()
+	go ms.StartApplicationSyncLoop(ctx, coordinator)
+	go ensureWingetInstalled(ctx)
 }
 
 type logWriter struct {
@@ -327,32 +221,21 @@ func logInstallerExecutionContext(commandName string, serverURL string, isMSI bo
 		elevated = token.IsElevated()
 	}
 
-	proxyInfo := "<not checked>"
-	trimmedServerURL := strings.TrimSpace(serverURL)
-	if trimmedServerURL != "" {
-		probeURL := strings.TrimRight(trimmedServerURL, "/") + "/health"
-		if req, err := http.NewRequest(http.MethodGet, probeURL, nil); err == nil {
-			if proxyURL, err := http.ProxyFromEnvironment(req); err != nil {
-				proxyInfo = fmt.Sprintf("proxy lookup error: %v", err)
-			} else if proxyURL != nil {
-				proxyInfo = proxyURL.String()
-			} else {
-				proxyInfo = "DIRECT"
-			}
-		} else {
-			proxyInfo = fmt.Sprintf("request build error: %v", err)
-		}
-	}
-
 	log.Printf("Installer context: command=%s isMSI=%v exe=%s cwd=%s", commandName, isMSI, exePath, cwd)
 	log.Printf("Installer context: user=%s sid=%s elevated=%v temp=%s", username, userSID, elevated, os.TempDir())
 	log.Printf("Installer context: USERNAME=%q USERDOMAIN=%q TEMP=%q TMP=%q SYSTEMROOT=%q", os.Getenv("USERNAME"), os.Getenv("USERDOMAIN"), os.Getenv("TEMP"), os.Getenv("TMP"), os.Getenv("SystemRoot"))
-	log.Printf("Installer context: serverURL=%q proxy=%s", trimmedServerURL, proxyInfo)
+	log.Printf("Installer context: server URL provided=%t", strings.TrimSpace(serverURL) != "")
 }
 
 func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
+		case "enroll":
+			if err := enrollCommand(os.Args[2:]); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			return
 		case "install":
 			installCmd := flag.NewFlagSet("install", flag.ExitOnError)
 			enrollToken := installCmd.String("token", "", "Enrollment token")
@@ -372,10 +255,6 @@ func main() {
 			}
 
 			logInstallerExecutionContext("install", *serverURL, *isMSI)
-
-			if *enrollToken == "" || *serverURL == "" {
-				log.Fatalf("missing --token or --url. See log: %s", logPath)
-			}
 
 			err = manager.InstallService(*enrollToken, *serverURL, *isMSI)
 			if err != nil {
@@ -444,98 +323,7 @@ func main() {
 	utils.Infof("Starting fleetctrl-client version %s...", consts.Version)
 
 	if !consts.Production {
-		serverURL, err := registry.GetRegisteryValue(winreg.LOCAL_MACHINE, consts.RegisteryRootKey, "server_url")
-		if err != nil {
-			log.Fatalln("error getting key from registry: ", err)
-		}
-
-		as := auth.NewAuthService(serverURL)
-		ms := service.NewMainService(as, serverURL, nil)
-		deviceID, hasDeviceID, err := auth.LoadDeviceID()
-		if err != nil {
-			log.Fatalf("chyba při načítání DeviceID: %v", err)
-		}
-		if !hasDeviceID {
-			log.Fatalln("DeviceID chybí. Proveďte nové enrollnutí nebo reinstall klienta.")
-		}
-
-		// check if computer is registered
-		registered, err := as.IsEnrolled(deviceID)
-		if err != nil {
-			log.Fatalf("chyba při kontrole registrace: %v", err)
-		}
-
-		if !registered {
-			log.Fatalln("This computer is not registered on the server.")
-		}
-
-		var tokens auth.Tokens
-
-		if rt, lerr := auth.LoadRefreshToken(consts.ProgramDataDir+"/tokens", "refresh_token.txt"); lerr == nil && rt != "" {
-			if nt, rerr := as.RefreshTokens(rt); rerr == nil {
-				tokens = nt
-				if err := auth.SaveRefershToken(tokens.RefreshToken, consts.ProgramDataDir+"/tokens", "refresh_token.txt"); err != nil {
-					utils.Error("warning: failed to save refresh token after refresh:", err)
-				}
-			} else {
-				utils.Error("token refresh failed, trying recover:", rerr)
-				if nt, rerr2 := as.RecoverTokens(); rerr2 == nil {
-					tokens = nt
-					if err := auth.SaveRefershToken(tokens.RefreshToken, consts.ProgramDataDir+"/tokens", "refresh_token.txt"); err != nil {
-						utils.Error("warning: failed to save refresh token after recover:", err)
-					}
-				} else {
-					utils.Error("token recover failed:", rerr2)
-				}
-			}
-		} else {
-			utils.Info("refresh token not found, attempting recover without refresh token")
-			if nt, rerr := as.RecoverTokens(); rerr == nil {
-				tokens = nt
-				if err := auth.SaveRefershToken(tokens.RefreshToken, consts.ProgramDataDir+"/tokens", "refresh_token.txt"); err != nil {
-					log.Println("warning: failed to save refresh token after recover:", err)
-				}
-			} else {
-				utils.Error("token recover failed:", rerr)
-			}
-		}
-		ms.Tokens = &tokens
-
-		// Initialize HTTP client with auth middleware (Bearer + DPoP with auto-refresh)
-		if err := database.Init(); err != nil {
-			utils.Errorf("Failed to initialize database: %v", err)
-		}
-		defer database.Close()
-
-		auth.InitHTTPClient(as, ms.Tokens, func(nt auth.Tokens) {
-			if err := auth.SaveRefershToken(nt.RefreshToken, consts.ProgramDataDir+"/tokens", "refresh_token.txt"); err != nil {
-				utils.Error("error saving refresh token after refresh:", err)
-			}
-		})
-
-		// Initialize auto-updater
-		updater.InitUpdater(serverURL)
-
-		serviceCtx, cancelService := context.WithCancel(context.Background())
-		defer cancelService()
-		repository := database.DefaultRepository()
-		coordinator := synccoordinator.NewCoordinator(serviceCtx, repository, ms.RunSync)
-		pipeServer := ipcserver.New(&protocol.Handler{
-			Repository: repository, Coordinator: coordinator, ServerURL: serverURL,
-		})
-		go func() {
-			if err := pipeServer.Serve(serviceCtx); err != nil && serviceCtx.Err() == nil {
-				utils.Errorf("UI IPC server stopped: %v", err)
-			}
-		}()
-		go ms.StartHeartbeatLoop(serviceCtx)
-		go ms.StartComputerSyncLoop(serviceCtx, coordinator)
-		go ms.StartRustDeskServerTasks()
-		go ms.StartApplicationSyncLoop(serviceCtx, coordinator)
-		go ensureWingetInstalled(serviceCtx)
-		for {
-			time.Sleep(1 * time.Hour)
-		}
+		log.Fatal(runService(context.Background()))
 	}
 
 	if err := svc.Run(consts.ServiceName, &serviceHandler{}); err != nil {

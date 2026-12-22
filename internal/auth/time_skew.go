@@ -13,7 +13,8 @@ var serverTimeProbeClient = &http.Client{
 		Proxy:             http.ProxyFromEnvironment,
 		DisableKeepAlives: true,
 	},
-	Timeout: 10 * time.Second,
+	Timeout:       10 * time.Second,
+	CheckRedirect: tokenClient.CheckRedirect,
 }
 
 type serverTimeState struct {

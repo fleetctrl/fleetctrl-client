@@ -6,8 +6,10 @@ import (
 	"strings"
 
 	"KiskaLE/RustDesk-ID/internal/database"
+	"KiskaLE/RustDesk-ID/internal/desktop"
 	ipcclient "KiskaLE/RustDesk-ID/internal/ipc/client"
 	"KiskaLE/RustDesk-ID/internal/ipc/protocol"
+	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 type pipeClient interface {
@@ -95,4 +97,52 @@ func friendlyIPCError(err error) error {
 	default:
 		return fmt.Errorf("Požadavek se nezdařil: %s", message)
 	}
+}
+
+func (b *UIBackend) GetEnrollment() (protocol.EnrollmentStatus, error) {
+	var result protocol.EnrollmentStatus
+	if err := b.ipc.Call(b.ctx, "get_enrollment", nil, &result); err != nil {
+		return result, friendlyIPCError(err)
+	}
+	return result, nil
+}
+
+func (b *UIBackend) StartEnrollment(endpoint, key string) (protocol.EnrollmentStatus, error) {
+	var result protocol.EnrollmentStatus
+	err := b.ipc.Call(b.ctx, "start_enrollment", protocol.EnrollParams{URL: endpoint, Key: key}, &result)
+	if err != nil {
+		return result, friendlyIPCError(err)
+	}
+	return result, nil
+}
+
+func (b *UIBackend) CancelEnrollment(attempt string) error {
+	var result protocol.EnrollmentStatus
+	if err := b.ipc.Call(b.ctx, "cancel_enrollment", protocol.CancelParams{Attempt: attempt}, &result); err != nil {
+		return friendlyIPCError(err)
+	}
+	return nil
+}
+
+// Open only the active link returned by the service, never arbitrary WebView input.
+func (b *UIBackend) OpenEnrollment(attempt string) error {
+	state, err := b.GetEnrollment()
+	if err != nil {
+		return err
+	}
+	if !ipcclient.Elevated() || !state.CanManage || state.Phase != "pending" || state.Attempt != attempt || state.URI == "" {
+		return fmt.Errorf("Žádost již není aktivní.")
+	}
+	return desktop.OpenBrowser(state.URI)
+}
+
+func (b *UIBackend) Elevate() error {
+	if ipcclient.Elevated() {
+		return nil
+	}
+	if err := desktop.RelaunchElevated(); err != nil {
+		return fmt.Errorf("Spuštění s oprávněním správce bylo zrušeno.")
+	}
+	wailsruntime.Quit(b.ctx)
+	return nil
 }

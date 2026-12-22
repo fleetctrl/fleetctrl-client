@@ -4,14 +4,16 @@ import (
 	"encoding/json"
 	"time"
 
+	"KiskaLE/RustDesk-ID/internal/auth/enrollment"
 	"KiskaLE/RustDesk-ID/internal/database"
 )
 
 const (
-	Version    = 1
-	PipeName   = `\\.\pipe\fleetctrl-client-ui-v1`
-	MaxMessage = 1 << 20
-	MaxClients = 8
+	Version       = 1
+	PipeName      = `\\.\pipe\fleetctrl-client-ui-v1`
+	AdminPipeName = PipeName + "-admin"
+	MaxMessage    = 1 << 20
+	MaxClients    = 8
 )
 
 type ErrorCode string
@@ -52,14 +54,15 @@ type Ping struct {
 }
 
 type Overview struct {
-	ServiceAvailable bool              `json:"service_available"`
-	ServiceVersion   string            `json:"service_version"`
-	ServerURL        string            `json:"server_url"`
-	CurrentRun       *database.SyncRun `json:"current_run,omitempty"`
-	LastAttempt      *database.SyncRun `json:"last_attempt,omitempty"`
-	LastSuccess      *database.SyncRun `json:"last_success,omitempty"`
-	LastError        *database.SyncRun `json:"last_error,omitempty"`
-	CheckedAt        time.Time         `json:"checked_at"`
+	RecentRuns       []database.SyncRun `json:"recent_runs,omitempty"`
+	ServiceAvailable bool               `json:"service_available"`
+	ServiceVersion   string             `json:"service_version"`
+	ServerURL        string             `json:"server_url"`
+	CurrentRun       *database.SyncRun  `json:"current_run,omitempty"`
+	LastAttempt      *database.SyncRun  `json:"last_attempt,omitempty"`
+	LastSuccess      *database.SyncRun  `json:"last_success,omitempty"`
+	LastError        *database.SyncRun  `json:"last_error,omitempty"`
+	CheckedAt        time.Time          `json:"checked_at"`
 }
 
 type TriggerSyncParams struct {
@@ -73,4 +76,18 @@ type GetSyncRunParams struct {
 type AppEventsParams struct {
 	ReleaseID string `json:"release_id"`
 	Limit     int    `json:"limit"`
+}
+
+type EnrollmentStatus struct {
+	enrollment.State
+	CanManage bool `json:"can_manage"`
+}
+
+type EnrollParams struct {
+	URL string `json:"url"`
+	Key string `json:"key"`
+}
+
+type CancelParams struct {
+	Attempt string `json:"attempt"`
 }

@@ -2,7 +2,13 @@ import { describe, expect, it } from 'vitest'
 
 import type { ManagedApp } from '@/types'
 
-import { applicationEventLabel, filterApplications, isOutcomeEvent } from './model'
+import {
+  appStatus,
+  searchApplications,
+  applicationEventLabel,
+  filterApplications,
+  isOutcomeEvent,
+} from './model'
 
 const applications: ManagedApp[] = [
   {
@@ -40,17 +46,16 @@ const applications: ManagedApp[] = [
 
 describe('filterApplications', () => {
   it('filters by detected status', () => {
-    expect(filterApplications(applications, 'installed').map(app => app.release_id))
-      .toEqual(['installed'])
-    expect(filterApplications(applications, 'not_installed').map(app => app.release_id))
-      .toEqual(['working', 'failed'])
+    expect(filterApplications(applications, 'installed').map((app) => app.release_id)).toEqual(['installed'])
+    expect(filterApplications(applications, 'not_installed').map((app) => app.release_id)).toEqual([
+      'working',
+      'failed',
+    ])
   })
 
   it('distinguishes active work from errors', () => {
-    expect(filterApplications(applications, 'working').map(app => app.release_id))
-      .toEqual(['working'])
-    expect(filterApplications(applications, 'error').map(app => app.release_id))
-      .toEqual(['failed'])
+    expect(filterApplications(applications, 'working').map((app) => app.release_id)).toEqual(['working'])
+    expect(filterApplications(applications, 'error').map((app) => app.release_id)).toEqual(['failed'])
   })
 })
 
@@ -71,5 +76,27 @@ describe('isOutcomeEvent', () => {
     expect(isOutcomeEvent('install_started')).toBe(false)
     expect(isOutcomeEvent('update_failed')).toBe(false)
     expect(isOutcomeEvent('detection_installed')).toBe(false)
+  })
+})
+
+describe('application explorer', () => {
+  it('searches publisher, version, package and release identifiers without changing the source order', () => {
+    const apps = [
+      { ...applications[0], publisher: 'Sky Labs', version: '2.41', winget_id: 'Sky.Tool' },
+      applications[1],
+    ]
+    for (const query of [' SKY ', '2.41', 'sky.tool', 'installed']) {
+      expect(searchApplications(apps, query)).toEqual([apps[0]])
+    }
+    expect(searchApplications(apps, '  ')).toEqual(apps)
+  })
+  it('prioritizes an active operation and unresolved errors over detection', () => {
+    expect(appStatus({ ...applications[0], last_error: 'failed' })).toBe('error')
+    expect(appStatus({ ...applications[1], last_error: 'failed' })).toBe('installing')
+    expect(appStatus(applications[0])).toBe('installed')
+  })
+  it('keeps failure and assignment events readable', () => {
+    expect(applicationEventLabel('install_failed')).toBe('Installation failed')
+    expect(applicationEventLabel('assigned')).toBe('Application assigned')
   })
 })

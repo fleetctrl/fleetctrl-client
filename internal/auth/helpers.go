@@ -5,13 +5,10 @@ import (
 	appregistry "KiskaLE/RustDesk-ID/internal/registry"
 	"crypto"
 	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -27,12 +24,6 @@ import (
 
 type win32ComputerSystemProduct struct {
 	UUID *string
-}
-
-type Keys struct {
-	pubKey  *ecdsa.PublicKey
-	privKey *ecdsa.PrivateKey
-	kid     string
 }
 
 func normalize(s string) string {
@@ -148,7 +139,7 @@ func SavePendingEnrollToken(token string) error {
 	if token == "" {
 		return errors.New("enrollment token is empty")
 	}
-	if err := os.MkdirAll(filepath.Dir(pendingEnrollTokenPath()), 0700); err != nil {
+	if err := secureDir(filepath.Dir(pendingEnrollTokenPath())); err != nil {
 		return err
 	}
 	enc, err := dpapi.EncryptMachineLocal(token)
@@ -181,44 +172,6 @@ func ClearPendingEnrollToken() error {
 	return nil
 }
 
-// Auth
-func generateKeys() (Keys, error) {
-	// 1) Generate EC P-256 keypair (recommended for DPoP)
-	privKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return Keys{}, fmt.Errorf("generate key: %v", err)
-	}
-
-	// 2) Wrap into JWK (private)
-	privJWK, err := jwk.FromRaw(privKey)
-	if err != nil {
-		return Keys{}, fmt.Errorf("wrap private key: %v", err)
-	}
-	// Set alg/usage hints (optional but nice to have)
-	_ = privJWK.Set(jwk.AlgorithmKey, "ES256")
-	_ = privJWK.Set(jwk.KeyUsageKey, "sig")
-
-	// 3) Derive public JWK (what you'll put into DPoP header "jwk")
-	pubKey := &privKey.PublicKey
-	pubJWK, err := jwk.FromRaw(pubKey)
-	if err != nil {
-		return Keys{}, fmt.Errorf("wrap public key: %v", err)
-	}
-	_ = pubJWK.Set(jwk.AlgorithmKey, "ES256")
-	_ = pubJWK.Set(jwk.KeyUsageKey, "sig")
-
-	// 4) Compute RFC 7638 thumbprint as kid (common practice)
-	thumb, err := pubJWK.Thumbprint(crypto.SHA256)
-	if err != nil {
-		return Keys{}, fmt.Errorf("thumbprint: %v", err)
-	}
-	kid := fmt.Sprintf("%x", thumb) // or base64url if you prefer
-	_ = privJWK.Set(jwk.KeyIDKey, kid)
-	_ = pubJWK.Set(jwk.KeyIDKey, kid)
-
-	return Keys{pubKey: pubKey, privKey: privKey, kid: kid}, nil
-}
-
 func SaveRefershToken(refreshToken string, path string, fileName string) error {
 	// check if folder exists, if not create it
 	if _, err := os.Stat(path); os.IsNotExist(err) {
@@ -227,7 +180,7 @@ func SaveRefershToken(refreshToken string, path string, fileName string) error {
 			return err
 		}
 	}
-	// Encrypt with DPAPI - user scope (default)
+	// Encrypt with DPAPI - machine scope
 	enc, err := dpapi.EncryptMachineLocal(refreshToken)
 	if err != nil {
 		return err
@@ -259,14 +212,27 @@ func savePrivJWK(priv *ecdsa.PrivateKey, path string, fileName string) error {
 		return err
 	}
 
-	// Šifrování přes DPAPI (user scope)
+	// Šifrování přes DPAPI (machine scope)
 	enc, err := dpapi.EncryptMachineLocal(string(plainJSON))
 	if err != nil {
 		return err
 	}
 
-	// Write file with restricted permissions
-	return os.WriteFile(path+"/"+fileName, []byte(enc), 0600)
+	// Publish only a complete key, without overwriting an existing identity.
+	f, err := os.CreateTemp(path, "priv-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.WriteString(enc)
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Link(f.Name(), filepath.Join(path, fileName))
 }
 
 // CreateDPoP builds a DPoP proof for the given address using the current time and method GET.
