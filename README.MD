@@ -382,6 +382,43 @@ msiexec /i .\bin\fleetctrl-client.msi
 
 The installer automatically replaces the previous version.
 
+### Automatic Updates
+
+The service installs the active client version from the hub. Upload MSI packages
+only; the service refuses an EXE file.
+
+The package is saved as `C:\ProgramData\fleetctrl\updates\fleetctrl-client.msi`
+and verified by its SHA-256 hash. Only SYSTEM and administrators can write to
+that folder. If your antivirus product cannot allow FleetCtrl by certificate
+(see [Code Signing](#distributing-the-certificate-via-gpo)), create the exclusion
+for this path in its central management.
+
+A failed update must not break the running version:
+
+1. The service unpacks the package next to it and starts the new `client.exe`
+   twice, 15 seconds apart. If it is blocked or removed, nothing is installed.
+2. A copy of the current client installs the package. The installer removes the
+   old version only after the new service has started, and otherwise rolls back.
+3. The copy then watches the service for 10 minutes. If it does not run for a
+   minute, or `client.exe` disappears, it puts the previous client back. Windows
+   may then list the new version under **Installed apps**, while the hub shows
+   the version that is really running.
+
+If an update fails, for example because antivirus software blocks it, the
+service waits 15 minutes before the next attempt and doubles the delay each time
+up to 24 hours. A different package is tried right away. To retry the same one
+immediately, run in PowerShell as an administrator:
+
+```powershell
+Stop-Service fleetctrl-client
+Remove-Item "C:\ProgramData\fleetctrl\updates\attempt.json"
+Start-Service fleetctrl-client
+```
+
+The reason of the failure is in `C:\Program Files\fleetctrl\client.log` and, if
+the installation started, in `C:\ProgramData\fleetctrl\logs`: `update-guard.log`
+and `update-<time>.log`.
+
 ## Uninstallation
 
 ### MSI Installation

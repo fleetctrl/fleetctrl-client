@@ -9,16 +9,15 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -32,8 +31,12 @@ type UpdateInfo struct {
 // Updater handles automatic client updates
 type Updater struct {
 	serverURL string
-	mu        sync.Mutex
-	updating  bool
+	dir       string
+	install   func(msiPath, newVersion string) error
+
+	mu       sync.Mutex
+	updating bool
+	last     attempt
 }
 
 var (
@@ -49,10 +52,12 @@ func GetUpdater() *Updater {
 // InitUpdater initializes the global updater with the server URL
 func InitUpdater(serverURL string) {
 	globalUpdaterOnce.Do(func() {
-		globalUpdater = &Updater{
-			serverURL: serverURL,
-		}
+		globalUpdater = newUpdater(serverURL, filepath.Join(consts.ProgramDataDir, "updates"))
 	})
+}
+
+func newUpdater(serverURL, dir string) *Updater {
+	return &Updater{serverURL: serverURL, dir: dir, install: installGuarded, last: loadAttempt(dir)}
 }
 
 // CheckUpdateHeader parses the X-Client-Update header from an HTTP response
@@ -86,13 +91,16 @@ func (u *Updater) ProcessUpdate(resp *http.Response) {
 		return
 	}
 
-	// Avoid concurrent update attempts
+	// The hub advertises the update in every response. Avoid concurrent attempts
+	// and wait after a failed one.
 	u.mu.Lock()
-	if u.updating {
+	if u.updating || !u.last.allows(info, time.Now()) {
 		u.mu.Unlock()
 		return
 	}
 	u.updating = true
+	u.last = u.last.next(info, time.Now())
+	current := u.last
 	u.mu.Unlock()
 
 	// Run update in background
@@ -105,110 +113,81 @@ func (u *Updater) ProcessUpdate(resp *http.Response) {
 
 		utils.Infof("New version available: %s (current: %s)", info.Version, consts.Version)
 
-		if err := u.DownloadAndApplyUpdate(info); err != nil {
-			utils.Errorf("Update failed: %v", err)
+		if err := u.downloadAndInstall(info, current); err != nil {
+			utils.Errorf("Update to %s failed, next attempt after %s: %v",
+				info.Version, current.NotBefore.Local().Format(time.DateTime), err)
 		}
 	}()
 }
 
-// DownloadAndApplyUpdate downloads the new binary, verifies its hash, and applies the update
-func (u *Updater) DownloadAndApplyUpdate(info *UpdateInfo) error {
-	utils.Infof("Starting update to version %s...", info.Version)
+// downloadAndInstall downloads the new package, verifies its hash and installs it.
+func (u *Updater) downloadAndInstall(info *UpdateInfo, current attempt) error {
+	if err := prepareDir(u.dir); err != nil {
+		return fmt.Errorf("prepare %s: %w", u.dir, err)
+	}
+	// The installer restarts this service, so save the attempt before it starts.
+	if err := current.save(u.dir); err != nil {
+		return fmt.Errorf("save update attempt: %w", err)
+	}
 
-	// Step 1: Download the update
-	tmpPath, err := u.downloadUpdate(info)
+	msiPath, err := u.download(info)
 	if err != nil {
 		return fmt.Errorf("download failed: %w", err)
 	}
+	// A successful update normally stops this process first and leaves the
+	// package behind; prepareDir removes it before the next update.
+	defer os.Remove(msiPath)
 
-	// Step 2: Verify hash
-	if err := u.verifyHash(tmpPath, info.Hash); err != nil {
-		os.Remove(tmpPath)
+	if err := u.verifyHash(msiPath, info.Hash); err != nil {
 		return fmt.Errorf("hash verification failed: %w", err)
 	}
-
 	utils.Info("Update downloaded and verified successfully")
-
-	// Step 3: Apply update
-	if err := u.applyUpdate(tmpPath, info.Version); err != nil {
-		os.Remove(tmpPath)
-		return fmt.Errorf("apply update failed: %w", err)
-	}
-
-	return nil
+	return u.install(msiPath, info.Version)
 }
 
-// downloadUpdate downloads the new binary from the server
-func (u *Updater) downloadUpdate(info *UpdateInfo) (string, error) {
-	downloadURL := u.serverURL + "/client/download/" + info.ID
-
-	resp, err := utils.Get(downloadURL, map[string]string{
+// download saves the package offered by the hub under a fixed name, so that
+// antivirus rules can refer to it.
+func (u *Updater) download(info *UpdateInfo) (string, error) {
+	resp, err := utils.Get(u.serverURL+"/client/download/"+info.ID, map[string]string{
 		"Content-Type": "application/json",
 	})
 	if err != nil {
 		return "", fmt.Errorf("request failed: %w", err)
 	}
 	defer resp.Body.Close()
-
-	// Handle redirect (307)
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("unexpected status code: %d", resp.StatusCode)
 	}
 
-	// Sniff the file signature: the served Content-Type comes from whatever the
-	// uploading browser reported and cannot be trusted to identify MSI packages.
+	// The served Content-Type comes from the browser that uploaded the file and
+	// cannot be trusted to identify MSI packages.
 	body := bufio.NewReader(resp.Body)
-	signature, _ := body.Peek(len(msiSignature))
-	installerExt := getInstallerExtension(signature, info, resp.Header.Get("Content-Type"))
+	if signature, _ := body.Peek(len(msiSignature)); !bytes.Equal(signature, msiSignature) {
+		return "", errNotMSI
+	}
 
-	// Create temp file with the final extension up-front. On Windows, renaming an
-	// open file handle can fail with a sharing violation, which breaks MSI updates.
-	tmpFile, err := os.CreateTemp("", "fleetctrl-update-*"+installerExt)
+	msiPath := filepath.Join(u.dir, packageName)
+	file, err := os.OpenFile(msiPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
-		return "", fmt.Errorf("failed to create temp file: %w", err)
+		return "", err
 	}
-	tmpPath := tmpFile.Name()
-	defer tmpFile.Close()
-
-	// Download the binary
-	if _, err := io.Copy(tmpFile, body); err != nil {
-		os.Remove(tmpPath)
-		return "", fmt.Errorf("failed to download: %w", err)
+	_, err = io.Copy(file, body)
+	if err == nil {
+		err = file.Sync()
 	}
-
-	if err := tmpFile.Sync(); err != nil {
-		os.Remove(tmpPath)
-		return "", fmt.Errorf("failed to flush downloaded file: %w", err)
+	if err := errors.Join(err, file.Close()); err != nil {
+		os.Remove(msiPath)
+		return "", fmt.Errorf("save package: %w", err)
 	}
-
-	if err := tmpFile.Close(); err != nil {
-		os.Remove(tmpPath)
-		return "", fmt.Errorf("failed to close temp file: %w", err)
-	}
-
-	return tmpPath, nil
+	return msiPath, nil
 }
+
+const packageName = "fleetctrl-client.msi"
+
+var errNotMSI = errors.New("the update offered by the hub is not an MSI package")
 
 // msiSignature is the OLE compound file header that every MSI package starts with.
 var msiSignature = []byte{0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1}
-
-func getInstallerExtension(signature []byte, info *UpdateInfo, contentType string) string {
-	if bytes.HasPrefix(signature, msiSignature) {
-		return ".msi"
-	}
-	if bytes.HasPrefix(signature, []byte("MZ")) {
-		return ".exe"
-	}
-
-	contentType = strings.ToLower(strings.TrimSpace(contentType))
-	updateID := strings.ToLower(strings.TrimSpace(info.ID))
-
-	if strings.Contains(contentType, "msi") || strings.HasSuffix(updateID, ".msi") {
-		return ".msi"
-	}
-
-	return ".exe"
-}
 
 // verifyHash verifies the SHA256 hash of the downloaded file
 func (u *Updater) verifyHash(filePath, expectedHash string) error {
@@ -232,75 +211,6 @@ func (u *Updater) verifyHash(filePath, expectedHash string) error {
 
 	utils.Infof("Hash verified: %s", calculatedHash)
 	return nil
-}
-
-// applyUpdate runs the new binary with "update" command
-// The new binary will use manager.UpdateService() which properly handles
-// service stop/start via Windows SCM API
-func (u *Updater) applyUpdate(newBinaryPath, newVersion string) error {
-	utils.Infof("Launching update process for %s...", newBinaryPath)
-
-	if strings.HasSuffix(strings.ToLower(newBinaryPath), ".msi") {
-		return u.applyMSIUpdate(newBinaryPath, newVersion)
-	}
-
-	utils.Info("Launching new binary for self-update...")
-	var cmd *exec.Cmd
-	cmd = exec.Command(newBinaryPath, "update")
-
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		CreationFlags: syscall.CREATE_NEW_PROCESS_GROUP,
-	}
-
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("failed to start update process: %w", err)
-	}
-
-	utils.Infof("Update process started (PID: %d), version %s will be applied", cmd.Process.Pid, newVersion)
-	return nil
-}
-
-func (u *Updater) applyMSIUpdate(msiPath, newVersion string) error {
-	logDir := filepath.Join(consts.ProgramDataDir, "logs")
-	if err := os.MkdirAll(logDir, 0755); err != nil {
-		logDir = os.TempDir()
-	}
-	msiLog := filepath.Join(logDir, fmt.Sprintf("update-%s.log", time.Now().Format("20060102-150405")))
-
-	utils.Infof("Applying MSI update using msiexec...")
-	// msiexec parses its command line itself and does not understand Go's
-	// per-argument escaping (e.g. `"/l*v \"C:\\...\""`), so pass it verbatim.
-	cmd := exec.Command("msiexec")
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		CmdLine:       msiexecCmdLine(msiPath, msiLog),
-		CreationFlags: syscall.CREATE_NEW_PROCESS_GROUP,
-	}
-
-	if err := cmd.Start(); err != nil {
-		return fmt.Errorf("failed to start msiexec: %w", err)
-	}
-
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-
-	select {
-	case err := <-done:
-		if err != nil {
-			if exitErr, ok := err.(*exec.ExitError); ok {
-				return fmt.Errorf("msiexec failed with exit code %d (log: %s): %v", exitErr.ExitCode(), msiLog, err)
-			}
-			return fmt.Errorf("msiexec failed (log: %s): %v", msiLog, err)
-		}
-		utils.Infof("MSI update to %s completed successfully (log: %s)", newVersion, msiLog)
-		os.Remove(msiPath)
-	case <-time.After(30 * time.Minute):
-		utils.Errorf("MSI update timed out after 30 minutes (log: %s)", msiLog)
-	}
-	return nil
-}
-
-func msiexecCmdLine(msiPath, logPath string) string {
-	return fmt.Sprintf(`msiexec /i "%s" /qn /norestart /l*v "%s"`, msiPath, logPath)
 }
 
 // compareVersions compares versions such as 2.5.0 and 2.5.0-rc.1.
