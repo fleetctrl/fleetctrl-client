@@ -28,8 +28,14 @@ Version=1.0.0 -o bin/fleetctrl-client.msi -arch x64
 
     <!-- A prerelease (2.5.0-rc) and its release (2.5.0) share the ProductVersion, because it
          holds numbers only. AllowSameVersionUpgrades makes the release replace the prerelease
-         instead of being installed next to it. -->
+         instead of being installed next to it.
+
+         The default schedule removes the installed version before it installs the new one, so a
+         failure, such as antivirus software blocking client.exe, leaves neither. This one removes
+         it only after the new service has started, and a failure rolls back to it. It relies on
+         the component GUIDs staying the same in all versions. -->
     <MajorUpgrade AllowSameVersionUpgrades="yes"
+      Schedule="afterInstallExecute"
       DowngradeErrorMessage="A newer version of FleetCtrl Client is already installed." />
 
     <!-- Windows Installer compares only the first three numbers of ProductVersion, so
@@ -49,6 +55,9 @@ Version=1.0.0 -o bin/fleetctrl-client.msi -arch x64
     <Launch Condition="Installed OR NOT INSTALLED_UPGRADE_RANK OR INSTALLED_UPGRADE_RANK &lt;= &quot;$(var.UpgradeRank)&quot;"
       Message="A newer version of FleetCtrl Client is already installed." />
     <?endif?>
+    <!-- The new files are written over the installed ones. Replace them even if the file version
+         is the same, as it is in a prerelease (2.5.0-rc) and its release (2.5.0). -->
+    <Property Id="REINSTALLMODE" Value="amus" />
     <MediaTemplate EmbedCab="yes" />
 
     <!-- Guard against quote characters breaking the custom action command lines. -->
@@ -93,6 +102,9 @@ Version=1.0.0 -o bin/fleetctrl-client.msi -arch x64
             Source="$(sys.SOURCEFILEDIR)..\bin\fleetctrl-client.exe"
             Name="client.exe"
             KeyPath="yes" />
+          <!-- Windows replaces the file of a running program only after a restart. UpdateServiceCA
+               starts the service again. -->
+          <ServiceControl Id="StopServiceBeforeCopy" Name="fleetctrl-client" Stop="install" Wait="yes" />
         </Component>
         <!-- The service and interactive CLI share the same signed executable. -->
         <Component Id="CliExeComp" Guid="0aaf4116-22e3-48d3-8327-7660d2130829" Bitness="always64">
@@ -232,13 +244,14 @@ Version=1.0.0 -o bin/fleetctrl-client.msi -arch x64
       <Custom Action="RollbackInstallServiceCA" Before="InstallServiceCA"
         Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED AND NOT REMOVE~=&quot;ALL&quot;" />
 
-      <!-- Upgrade: only if older version detected -->
+      <!-- Upgrade or repair: restart the service with the new files -->
       <Custom Action="UpdateServiceCA" After="InstallFiles"
-        Condition="WIX_UPGRADE_DETECTED AND NOT Installed" />
+        Condition="(WIX_UPGRADE_DETECTED AND NOT Installed) OR REINSTALL" />
 
-      <!-- Rollback for upgrade: restart previous version if upgrade fails -->
-      <Custom Action="RollbackUpdateServiceCA" Before="UpdateServiceCA"
-        Condition="WIX_UPGRADE_DETECTED AND NOT Installed" />
+      <!-- Rollback for upgrade: restart previous version if upgrade fails. Rollback runs in
+           reverse order, so this must precede InstallFiles to find the previous files restored. -->
+      <Custom Action="RollbackUpdateServiceCA" Before="InstallFiles"
+        Condition="(WIX_UPGRADE_DETECTED AND NOT Installed) OR REINSTALL" />
 
       <!-- Uninstall: only if removing and not part of an upgrade -->
       <Custom Action="RemoveServiceCA" Before="RemoveFiles"

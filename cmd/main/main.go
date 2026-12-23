@@ -286,6 +286,27 @@ func main() {
 			}
 			log.Printf("Remove command completed successfully. Log: %s", logPath)
 			return
+		case updater.VersionCommand:
+			fmt.Println(consts.Version)
+			return
+		case updater.GuardCommand:
+			guardCmd := flag.NewFlagSet(updater.GuardCommand, flag.ExitOnError)
+			packagePath := guardCmd.String("package", "", "MSI package to install")
+			target := guardCmd.String("target", "", "Installed client.exe")
+			if err := guardCmd.Parse(os.Args[2:]); err != nil {
+				log.Fatal(err)
+			}
+			if *packagePath == "" || *target == "" {
+				log.Fatal("--package and --target are required")
+			}
+			if _, err := configureInstallerCommandLogging(filepath.Join(consts.ProgramDataDir, "logs", "update-guard.log")); err != nil {
+				log.Fatal(err)
+			}
+			if err := updater.Guard(*packagePath, *target); err != nil {
+				log.Fatalf("Update failed: %v", err)
+			}
+			log.Printf("Update finished, the service is running")
+			return
 		case "update":
 			updateCmd := flag.NewFlagSet("update", flag.ExitOnError)
 			isMSI := updateCmd.Bool("msi", false, "Update triggered by MSI upgrade (binary already replaced)")
