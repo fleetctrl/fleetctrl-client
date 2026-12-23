@@ -1,9 +1,12 @@
 package models
 
+import "encoding/json"
+
 type Task struct {
-	ID     string `json:"id"`
-	Status string `json:"status"`
-	Task   string `json:"task"`
+	ID       string          `json:"id"`
+	Status   string          `json:"status"`
+	Task     string          `json:"task"`
+	TaskData json.RawMessage `json:"task_data,omitempty"`
 }
 
 type Win32Release struct {
@@ -85,6 +88,16 @@ type Computer struct {
 	LoginUser  string    `json:"login_user"`
 	IntuneID   string    `json:"intune_id"`
 	Hardware   *Hardware `json:"hardware,omitempty"`
+	Network    *Network  `json:"network,omitempty"`
+}
+
+// Network identifies the adapter that receives wake-up packets and the local
+// network it belongs to.
+type Network struct {
+	MAC    string `json:"mac"`
+	Subnet string `json:"subnet"`
+	// GatewayMAC tells apart sites that use the same private subnet.
+	GatewayMAC string `json:"gateway_mac,omitempty"`
 }
 
 type Hardware struct {

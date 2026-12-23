@@ -47,10 +47,10 @@ func TestPoll(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			err := poll(context.Background(), server.URL, func(flag string) error {
+			err := poll(context.Background(), server.URL, actions{power: func(flag string) error {
 				events = append(events, flag)
 				return tt.runErr
-			})
+			}})
 			if (err != nil) != (tt.claimCode != 200) || !slices.Equal(events, tt.want) {
 				t.Fatalf("got %v, %v, want %v", events, err, tt.want)
 			}

@@ -47,10 +47,14 @@ func (ms *MainService) SyncComputerOnce(ctx context.Context) (ComputerSyncResult
 	if err != nil {
 		utils.Errorf("Failed to read RustDesk ID: %v", err)
 	}
+	network, err := utils.GetComputerNetwork()
+	if err != nil {
+		utils.Errorf("Failed to read network adapter: %v", err)
+	}
 	computer := models.Computer{
 		Name: computerName, RustdeskID: rustdeskID, IP: computerIP, OS: osName,
 		OSVersion: osVersion, LoginUser: loginUser, IntuneID: intuneID,
-		Hardware: hardware,
+		Hardware: hardware, Network: network,
 	}
 	body, err := json.Marshal(computer)
 	if err != nil {
