@@ -1,4 +1,5 @@
-package power
+// Package tasks runs the tasks that the hub queues for this computer.
+package tasks
 
 import (
 	"bytes"
@@ -6,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -28,16 +30,21 @@ func runPower(flag string) error {
 type actions struct {
 	power func(flag string) error
 	wake  func(data json.RawMessage) error
+	sync  func(ctx context.Context) error
 }
+
+// reportTimeout leaves time for the hub to come back after a long synchronization.
+const reportTimeout = 5 * time.Minute
 
 // Poll handles pending tasks using the authenticated default client. It sends
-// every requested wake-up packet and then runs at most one power action.
-func Poll(ctx context.Context, serverURL string) error {
-	return poll(ctx, serverURL, actions{power: runPower, wake: wake})
+// every requested wake-up packet, starts synchronizations in the background
+// and then runs at most one power action.
+func Poll(ctx context.Context, serverURL string, synchronize func(ctx context.Context) error) error {
+	return poll(ctx, serverURL, actions{power: runPower, wake: wake, sync: synchronize})
 }
 
-func poll(ctx context.Context, serverURL string, do actions) error {
-	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+func poll(serviceCtx context.Context, serverURL string, do actions) error {
+	ctx, cancel := context.WithTimeout(serviceCtx, 25*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, serverURL+"/tasks", nil)
 	if err != nil {
@@ -57,12 +64,15 @@ func poll(ctx context.Context, serverURL string, do actions) error {
 	}
 	var failures []error
 	for _, task := range data.Tasks {
-		if task.Status != "PENDING" || task.ID == "" || task.Task != "WAKE" {
+		if task.Status != "PENDING" || task.ID == "" {
 			continue
 		}
-		// Other computers may still need this one, so continue after a failure.
-		if err := runTask(ctx, serverURL, task.ID, func() error { return do.wake(task.TaskData) }); err != nil {
-			failures = append(failures, err)
+		// A failure must not keep the remaining tasks from running.
+		switch task.Task {
+		case "WAKE":
+			failures = append(failures, runTask(ctx, serverURL, task.ID, func() error { return do.wake(task.TaskData) }))
+		case "SYNC":
+			failures = append(failures, startSync(ctx, serviceCtx, serverURL, task.ID, do.sync))
 		}
 	}
 	for _, task := range data.Tasks {
@@ -98,6 +108,26 @@ func runTask(ctx context.Context, serverURL, id string, run func() error) error 
 		return reportStatus(ctx, serverURL, id, "ERROR", err.Error())
 	}
 	return reportStatus(ctx, serverURL, id, "SUCCESS", "")
+}
+
+// startSync claims a synchronization and runs it in the background, because
+// installing applications can take longer than other tasks may wait.
+func startSync(ctx, serviceCtx context.Context, serverURL, id string, synchronize func(ctx context.Context) error) error {
+	if err := reportStatus(ctx, serverURL, id, "IN_PROGRESS", ""); err != nil {
+		return err
+	}
+	go func() {
+		status, message := "SUCCESS", ""
+		if err := synchronize(serviceCtx); err != nil {
+			status, message = "ERROR", err.Error()
+		}
+		ctx, cancel := context.WithTimeout(serviceCtx, reportTimeout)
+		defer cancel()
+		if err := reportStatus(ctx, serverURL, id, status, message); err != nil && serviceCtx.Err() == nil {
+			log.Printf("Synchronization result not reported: %v", err)
+		}
+	}()
+	return nil
 }
 
 func reportStatus(ctx context.Context, serverURL, id, status, message string) error {

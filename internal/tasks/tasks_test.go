@@ -1,4 +1,4 @@
-package power
+package tasks
 
 import (
 	"context"
@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"testing"
+	"time"
 )
 
 func TestPoll(t *testing.T) {
@@ -53,6 +54,60 @@ func TestPoll(t *testing.T) {
 			}})
 			if (err != nil) != (tt.claimCode != 200) || !slices.Equal(events, tt.want) {
 				t.Fatalf("got %v, %v, want %v", events, err, tt.want)
+			}
+		})
+	}
+}
+
+// A long synchronization reports its result later and does not hold up a restart.
+func TestPollSynchronizesInBackground(t *testing.T) {
+	for _, tt := range []struct {
+		err  error
+		want string
+	}{
+		{nil, "/task/sync SUCCESS "},
+		{errors.New("winget failed"), "/task/sync ERROR winget failed"},
+	} {
+		t.Run(tt.want, func(t *testing.T) {
+			events := make(chan string, 10)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == http.MethodGet {
+					fmt.Fprint(w, `{"tasks":[{"id":"sync","task":"SYNC","status":"PENDING"},{"id":"off","task":"RESTART","status":"PENDING"}]}`)
+					return
+				}
+				var report map[string]string
+				if err := json.NewDecoder(r.Body).Decode(&report); err != nil {
+					t.Error(err)
+				}
+				events <- r.URL.Path + " " + report["status"] + " " + report["error"]
+				fmt.Fprint(w, `{"status":"ok"}`)
+			}))
+			defer server.Close()
+
+			finish := make(chan struct{})
+			err := poll(context.Background(), server.URL, actions{
+				power: func(string) error { return nil },
+				sync: func(ctx context.Context) error {
+					if _, limited := ctx.Deadline(); limited {
+						t.Error("synchronization is limited by the poll timeout")
+					}
+					<-finish
+					return tt.err
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			close(finish)
+			for _, want := range []string{"/task/sync IN_PROGRESS ", "/task/off IN_PROGRESS ", "/task/off SUCCESS ", tt.want} {
+				select {
+				case got := <-events:
+					if got != want {
+						t.Fatalf("got %q, want %q", got, want)
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatalf("missing %q", want)
+				}
 			}
 		})
 	}

@@ -137,7 +137,8 @@ func startManagedServices(ctx context.Context, handler *protocol.Handler, server
 	handler.EnableSync(coordinator)
 	go ms.StartHeartbeatLoop(ctx)
 	go ms.StartComputerSyncLoop(ctx, coordinator)
-	go ms.StartPowerTasks(ctx)
+	go ms.StartTaskLoop(ctx, coordinator)
+	go ms.StartEventLoop(ctx)
 	go ms.StartApplicationSyncLoop(ctx, coordinator)
 	go ensureWingetInstalled(ctx)
 }

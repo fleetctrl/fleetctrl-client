@@ -104,3 +104,47 @@ func TestDeviceAndAppsMayRunTogether(t *testing.T) {
 	<-started
 	close(release)
 }
+
+func TestCoordinatorRunWaitsForFreshResult(t *testing.T) {
+	started := make(chan database.SyncKind, 10)
+	release := make(chan struct{})
+	coordinator := NewCoordinator(context.Background(), newMemoryRepo(), func(_ context.Context, kind database.SyncKind) (Result, error) {
+		started <- kind
+		<-release
+		return Result{Status: database.SyncPartial}, nil
+	})
+	_, _, err := coordinator.Trigger(database.SyncFull, database.TriggerAutomatic)
+	require.NoError(t, err)
+	require.Equal(t, database.SyncFull, <-started)
+
+	results := make(chan database.SyncRun, 2)
+	for range 2 {
+		go func() {
+			run, err := coordinator.Run(context.Background(), database.SyncFull, database.TriggerManual)
+			require.NoError(t, err)
+			results <- run
+		}()
+	}
+	time.Sleep(20 * time.Millisecond)
+	require.Empty(t, started)
+
+	close(release)
+	first, second := <-results, <-results
+	require.Equal(t, database.SyncPartial, first.Status)
+	require.NotNil(t, first.CompletedAt)
+	require.Equal(t, database.TriggerManual, first.Trigger)
+	require.Equal(t, database.TriggerManual, second.Trigger)
+}
+
+func TestCoordinatorRunStopsWithContext(t *testing.T) {
+	block := make(chan struct{})
+	defer close(block)
+	coordinator := NewCoordinator(context.Background(), newMemoryRepo(), func(context.Context, database.SyncKind) (Result, error) {
+		<-block
+		return Result{}, nil
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	_, err := coordinator.Run(ctx, database.SyncFull, database.TriggerManual)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+}
