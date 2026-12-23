@@ -28,11 +28,16 @@ type Coordinator struct {
 	runner Runner
 
 	mu     sync.Mutex
-	active map[database.SyncKind]string
+	active map[database.SyncKind]activeRun
+}
+
+type activeRun struct {
+	id   string
+	done chan struct{} // closed when the run has ended and its result is stored
 }
 
 func NewCoordinator(ctx context.Context, repo database.Repository, runner Runner) *Coordinator {
-	return &Coordinator{ctx: ctx, repo: repo, runner: runner, active: make(map[database.SyncKind]string)}
+	return &Coordinator{ctx: ctx, repo: repo, runner: runner, active: make(map[database.SyncKind]activeRun)}
 }
 
 func validKind(kind database.SyncKind) bool {
@@ -57,15 +62,41 @@ func conflicts(a, b database.SyncKind) bool {
 // Trigger creates a queued run, or returns the existing conflicting run. The
 // operation uses the service context and therefore survives UI disconnection.
 func (c *Coordinator) Trigger(kind database.SyncKind, trigger database.SyncTrigger) (database.SyncRun, bool, error) {
+	run, _, duplicate, err := c.start(kind, trigger)
+	return run, duplicate, err
+}
+
+// Run waits for a run of kind that started after the call and returns its
+// result. A run that is already in progress may have missed the change the
+// caller wants to pick up, so Run lets it finish first.
+func (c *Coordinator) Run(ctx context.Context, kind database.SyncKind, trigger database.SyncTrigger) (database.SyncRun, error) {
+	requested := time.Now().UTC()
+	for {
+		run, done, duplicate, err := c.start(kind, trigger)
+		if err != nil {
+			return run, err
+		}
+		select {
+		case <-ctx.Done():
+			return run, ctx.Err()
+		case <-done:
+		}
+		if !duplicate || (run.Kind == kind && !run.CreatedAt.Before(requested)) {
+			return c.repo.GetSyncRun(ctx, run.ID)
+		}
+	}
+}
+
+func (c *Coordinator) start(kind database.SyncKind, trigger database.SyncTrigger) (database.SyncRun, <-chan struct{}, bool, error) {
 	if !validKind(kind) {
-		return database.SyncRun{}, false, ErrInvalidKind
+		return database.SyncRun{}, nil, false, ErrInvalidKind
 	}
 	c.mu.Lock()
-	for activeKind, id := range c.active {
+	for activeKind, active := range c.active {
 		if conflicts(kind, activeKind) {
 			c.mu.Unlock()
-			run, err := c.repo.GetSyncRun(context.Background(), id)
-			return run, true, err
+			run, err := c.repo.GetSyncRun(context.Background(), active.id)
+			return run, active.done, true, err
 		}
 	}
 	now := time.Now().UTC()
@@ -75,20 +106,22 @@ func (c *Coordinator) Trigger(kind database.SyncKind, trigger database.SyncTrigg
 	}
 	if err := c.repo.BeginSyncRun(context.Background(), run); err != nil {
 		c.mu.Unlock()
-		return database.SyncRun{}, false, fmt.Errorf("begin sync run: %w", err)
+		return database.SyncRun{}, nil, false, fmt.Errorf("begin sync run: %w", err)
 	}
-	c.active[kind] = run.ID
+	done := make(chan struct{})
+	c.active[kind] = activeRun{id: run.ID, done: done}
 	c.mu.Unlock()
 
-	go c.execute(run)
-	return run, false, nil
+	go c.execute(run, done)
+	return run, done, false, nil
 }
 
-func (c *Coordinator) execute(run database.SyncRun) {
+func (c *Coordinator) execute(run database.SyncRun, done chan<- struct{}) {
 	defer func() {
 		c.mu.Lock()
 		delete(c.active, run.Kind)
 		c.mu.Unlock()
+		close(done)
 	}()
 
 	started := time.Now().UTC()
