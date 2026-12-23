@@ -11,6 +11,7 @@ import (
 
 	"KiskaLE/RustDesk-ID/internal/apps"
 	"KiskaLE/RustDesk-ID/internal/database"
+	"KiskaLE/RustDesk-ID/internal/inventory"
 	"KiskaLE/RustDesk-ID/internal/models"
 	synccoordinator "KiskaLE/RustDesk-ID/internal/sync"
 	"KiskaLE/RustDesk-ID/internal/utils"
@@ -54,7 +55,7 @@ func (ms *MainService) SyncComputerOnce(ctx context.Context) (ComputerSyncResult
 	computer := models.Computer{
 		Name: computerName, RustdeskID: rustdeskID, IP: computerIP, OS: osName,
 		OSVersion: osVersion, LoginUser: loginUser, IntuneID: intuneID,
-		Hardware: hardware, Network: network,
+		Hardware: hardware, Network: network, Details: inventory.Collect(ctx),
 	}
 	body, err := json.Marshal(computer)
 	if err != nil {
