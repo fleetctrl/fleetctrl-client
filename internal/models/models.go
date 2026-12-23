@@ -89,6 +89,7 @@ type Computer struct {
 	IntuneID   string    `json:"intune_id"`
 	Hardware   *Hardware `json:"hardware,omitempty"`
 	Network    *Network  `json:"network,omitempty"`
+	Details    *Details  `json:"details,omitempty"`
 }
 
 // Network identifies the adapter that receives wake-up packets and the local

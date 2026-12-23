@@ -69,19 +69,18 @@ func compareBool(a, b bool) int {
 	}
 }
 
-func listAdapters() ([]adapter, error) {
-	const flags = windows.GAA_FLAG_INCLUDE_GATEWAYS | windows.GAA_FLAG_SKIP_ANYCAST |
-		windows.GAA_FLAG_SKIP_MULTICAST | windows.GAA_FLAG_SKIP_DNS_SERVER | windows.GAA_FLAG_SKIP_FRIENDLY_NAME
+// AdapterAddresses returns the first item of the linked list of network
+// adapters, or nil if there are none.
+func AdapterAddresses(family, flags uint32) (*windows.IpAdapterAddresses, error) {
 	size := uint32(15 << 10)
-	var first *windows.IpAdapterAddresses
 	for {
 		// uint64 elements keep the structures in the buffer aligned.
 		buffer := make([]uint64, (size+7)/8)
-		first = (*windows.IpAdapterAddresses)(unsafe.Pointer(&buffer[0]))
+		first := (*windows.IpAdapterAddresses)(unsafe.Pointer(&buffer[0]))
 		previous := size
-		err := windows.GetAdaptersAddresses(windows.AF_INET, flags, 0, first, &size)
+		err := windows.GetAdaptersAddresses(family, flags, 0, first, &size)
 		if err == nil {
-			break
+			return first, nil
 		}
 		if errors.Is(err, windows.ERROR_NO_DATA) {
 			return nil, nil
@@ -89,6 +88,14 @@ func listAdapters() ([]adapter, error) {
 		if !errors.Is(err, windows.ERROR_BUFFER_OVERFLOW) || size <= previous {
 			return nil, fmt.Errorf("list network adapters: %w", err)
 		}
+	}
+}
+
+func listAdapters() ([]adapter, error) {
+	first, err := AdapterAddresses(windows.AF_INET, windows.GAA_FLAG_INCLUDE_GATEWAYS|windows.GAA_FLAG_SKIP_ANYCAST|
+		windows.GAA_FLAG_SKIP_MULTICAST|windows.GAA_FLAG_SKIP_DNS_SERVER|windows.GAA_FLAG_SKIP_FRIENDLY_NAME)
+	if err != nil {
+		return nil, err
 	}
 
 	var adapters []adapter
@@ -106,7 +113,7 @@ func listAdapters() ([]adapter, error) {
 			mac:      slices.Clone(net.HardwareAddr(item.PhysicalAddress[:6])),
 			address:  address,
 			gateway:  gateway,
-			hardware: isHardwareInterface(item.Luid),
+			hardware: IsHardwareInterface(item.Luid),
 			wifi:     wifi,
 			metric:   item.Ipv4Metric,
 		})
@@ -136,7 +143,8 @@ func adapterRoute(item *windows.IpAdapterAddresses) (netip.Prefix, netip.Addr, b
 	return netip.Prefix{}, netip.Addr{}, false
 }
 
-func isHardwareInterface(luid uint64) bool {
+// IsHardwareInterface reports whether an adapter is a physical device.
+func IsHardwareInterface(luid uint64) bool {
 	const hardwareInterface = 1 // first bit of InterfaceAndOperStatusFlags
 	row := windows.MibIfRow2{InterfaceLuid: luid}
 	if err := windows.GetIfEntry2Ex(windows.MibIfEntryNormal, &row); err != nil {
