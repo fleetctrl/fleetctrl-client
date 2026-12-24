@@ -15,6 +15,7 @@ import (
 	"KiskaLE/RustDesk-ID/internal/updater"
 	"KiskaLE/RustDesk-ID/internal/utils"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -23,6 +24,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/sys/windows"
@@ -73,14 +75,7 @@ func runService(ctx context.Context) error {
 	for _, pipe := range []*ipcserver.Server{ipcserver.New(handler), ipcserver.NewAdmin(handler)} {
 		go func() { stopped <- pipe.Serve(ctx) }()
 	}
-	go func() {
-		select {
-		case <-ctx.Done():
-			return
-		case result := <-controller.Ready():
-			startManagedServices(ctx, handler, controller.Status().ServerURL, result)
-		}
-	}()
+	go manageDevice(ctx, handler, controller)
 	select {
 	case <-ctx.Done():
 		return nil
@@ -89,59 +84,107 @@ func runService(ctx context.Context) error {
 	}
 }
 
-func startManagedServices(ctx context.Context, handler *protocol.Handler, serverURL string, result enrollment.Result) {
-	as := auth.NewAuthService(serverURL)
-	tokens := result.Tokens
-	save := func(nt auth.Tokens) error {
-		if err := auth.SaveRefershToken(nt.RefreshToken, consts.ProgramDataDir+"/tokens", "refresh_token.txt"); err != nil {
-			utils.Errorf("Failed to save refresh token: %v", err)
-			return err
-		}
-		return nil
+// manageDevice runs the managed services while this computer is registered. If
+// Hub stops recognizing it, they stop until it is registered again.
+func manageDevice(ctx context.Context, handler *protocol.Handler, controller *enrollment.Controller) {
+	var tokens auth.Tokens
+	select {
+	case <-ctx.Done():
+		return
+	case result := <-controller.Ready():
+		tokens = result.Tokens
 	}
-	// A new enrollment already provided a session. Existing installations verify
-	// their saved identity and refresh or recover it without consuming another key.
+	for {
+		serverURL, session, err := openSession(ctx, controller, tokens)
+		if err != nil {
+			return
+		}
+		runManagedServices(ctx, handler, controller, serverURL, session)
+		if ctx.Err() != nil {
+			return
+		}
+		tokens = auth.Tokens{}
+	}
+}
+
+func saveSession(tokens auth.Tokens) error {
+	err := auth.SaveRefershToken(tokens.RefreshToken, consts.ProgramDataDir+"/tokens", "refresh_token.txt")
+	if err != nil {
+		utils.Errorf("Failed to save refresh token: %v", err)
+	}
+	return err
+}
+
+// openSession returns the session of a new enrollment, or restores the one of
+// the saved identity without consuming another key. If Hub does not know that
+// identity, the user is asked to register again. Checks continue meanwhile, so
+// that computers return by themselves after a Hub restored from a backup.
+func openSession(ctx context.Context, controller *enrollment.Controller, tokens auth.Tokens) (string, auth.Tokens, error) {
 	for delay := 5 * time.Second; tokens.AccessToken == ""; delay = min(delay*2, 15*time.Minute) {
-		registered, err := as.IsEnrolled(result.DeviceID)
-		if registered && err == nil {
-			rt, _ := auth.LoadRefreshToken(consts.ProgramDataDir+"/tokens", "refresh_token.txt")
-			if rt != "" {
-				tokens, err = as.RefreshTokens(rt)
-			}
-			if rt == "" || err != nil {
-				tokens, err = as.RecoverTokens()
-			}
-			if err == nil {
-				if save(tokens) == nil {
-					if err := (auth.MachineStore{}).ClearPending(); err != nil {
-						utils.Errorf("Cannot clear pending enrollment: %v", err)
+		if !controller.Active() {
+			serverURL := controller.Status().ServerURL
+			restored, err := auth.NewAuthService(serverURL).RestoreSession()
+			switch {
+			case err == nil:
+				if controller.Restore(serverURL) {
+					if saveSession(restored) == nil {
+						if err := (auth.MachineStore{}).ClearPending(); err != nil {
+							utils.Errorf("Cannot clear pending enrollment: %v", err)
+						}
 					}
+					return serverURL, restored, nil
 				}
-				break
+			case errors.Is(err, auth.ErrNotRegistered):
+				controller.Reject()
+				if err := auth.ClearRefreshToken(); err != nil {
+					utils.Errorf("Cannot remove the rejected session: %v", err)
+				}
+				utils.Infof("Hub does not recognize this device. Register it again in FleetCtrl or with fleetctrl enroll. Next check in %v", delay)
+			default:
+				utils.Infof("Waiting for Hub to verify the existing device, retrying in %v: %v", delay, err)
 			}
 		}
-		utils.Infof("Waiting for Hub to verify the existing device, retrying in %v", delay)
 		select {
 		case <-ctx.Done():
-			return
+			return "", auth.Tokens{}, ctx.Err()
+		case result := <-controller.Ready():
+			tokens = result.Tokens
 		case <-time.After(delay):
 		}
 	}
-	if ctx.Err() != nil {
-		return
-	}
+	return controller.Status().ServerURL, tokens, nil
+}
+
+// runManagedServices returns when ctx ends or Hub stops recognizing the device.
+func runManagedServices(parent context.Context, handler *protocol.Handler, controller *enrollment.Controller, serverURL string, tokens auth.Tokens) {
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	as := auth.NewAuthService(serverURL)
 	ms := service.NewMainService(as, serverURL, nil)
 	ms.Tokens = &tokens
-	auth.InitHTTPClient(as, ms.Tokens, func(nt auth.Tokens) { save(nt) })
+	auth.InitHTTPClient(as, ms.Tokens, func(nt auth.Tokens) { saveSession(nt) }, func() {
+		utils.Error("Hub no longer recognizes this device, stopping synchronization")
+		controller.Reject()
+		cancel()
+	})
 	updater.InitUpdater(serverURL)
 	coordinator := synccoordinator.NewCoordinator(ctx, handler.Repository, ms.RunSync)
 	handler.EnableSync(coordinator)
-	go ms.StartHeartbeatLoop(ctx)
-	go ms.StartComputerSyncLoop(ctx, coordinator)
-	go ms.StartTaskLoop(ctx, coordinator)
-	go ms.StartEventLoop(ctx)
-	go ms.StartApplicationSyncLoop(ctx, coordinator)
+	var loops sync.WaitGroup
+	loops.Go(func() { ms.StartHeartbeatLoop(ctx) })
+	loops.Go(func() { ms.StartComputerSyncLoop(ctx, coordinator) })
+	loops.Go(func() { ms.StartTaskLoop(ctx, coordinator) })
+	loops.Go(func() { ms.StartEventLoop(ctx) })
+	loops.Go(func() { ms.StartApplicationSyncLoop(ctx, coordinator) })
 	go ensureWingetInstalled(ctx)
+	<-ctx.Done()
+	if parent.Err() != nil {
+		return
+	}
+	// The next session must not overlap with work of this one.
+	handler.EnableSync(nil)
+	loops.Wait()
+	coordinator.Wait()
 }
 
 type logWriter struct {

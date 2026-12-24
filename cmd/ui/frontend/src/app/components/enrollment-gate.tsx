@@ -135,6 +135,11 @@ function Approval({ status }: { status: EnrollmentStatus }) {
 }
 
 function setupHint(status: EnrollmentStatus, useKey: boolean) {
+  if (status.phase === 'unregistered')
+    return (
+      'Hub no longer recognizes this computer, so synchronization is paused. ' +
+      (status.can_manage ? 'Register it again to continue.' : 'Continue as a Windows administrator to register it again.')
+    )
   if (!status.can_manage) return 'Continue as a Windows administrator to set up FleetCtrl on this computer.'
   switch (status.phase) {
     case 'pending':
@@ -163,9 +168,10 @@ export function EnrollmentGate({ children }: { children: (name: string) => React
 
   const connected = status?.phase === 'enrolled'
   useEffect(() => {
-    if (connected || busy) return
+    if (busy) return
     let disposed = false
     let timer: number
+    // Keep checking after connecting, because Hub can remove the computer later.
     const refresh = async () => {
       try {
         const next = await api.enrollment()
@@ -175,7 +181,7 @@ export function EnrollmentGate({ children }: { children: (name: string) => React
       } catch (reason) {
         if (!disposed) setServiceError(String(reason))
       }
-      if (!disposed) timer = window.setTimeout(refresh, 1000)
+      if (!disposed) timer = window.setTimeout(refresh, connected ? 5000 : 1000)
     }
     void refresh()
     return () => {
@@ -222,7 +228,11 @@ export function EnrollmentGate({ children }: { children: (name: string) => React
       <div className="grid w-full min-w-0 gap-6">
         <div className="grid gap-2">
           <h1 className="text-[26px] font-semibold tracking-[-0.04em]">
-            {pending ? 'Approve this computer' : 'Connect this computer'}
+            {pending
+              ? 'Approve this computer'
+              : status.phase === 'unregistered'
+                ? 'Register this computer again'
+                : 'Connect this computer'}
           </h1>
           <p className="leading-relaxed text-muted-foreground">{setupHint(status, useKey)}</p>
         </div>

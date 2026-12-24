@@ -28,7 +28,7 @@ func (u *Updater) report(a attempt, status string, message string) bool {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.serverURL+"/client/status", bytes.NewReader(data))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.hubURL()+"/client/status", bytes.NewReader(data))
 	if err != nil {
 		return false
 	}

@@ -75,6 +75,39 @@ func (c *Controller) Status() State {
 	return c.state
 }
 
+// Active reports whether an enrollment attempt is in progress.
+func (c *Controller) Active() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.cancel != nil
+}
+
+// Reject records that Hub does not know the saved identity, which allows a new
+// enrollment. It must not hide an enrollment that completed in the meantime.
+func (c *Controller) Reject() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.state.Phase == "enrolled" && len(c.ready) == 0 {
+		c.state = State{Phase: "unregistered", Name: c.state.Name, ServerURL: c.state.ServerURL}
+	}
+}
+
+// Restore records that the Hub at endpoint accepted the saved identity. It
+// reports false if an enrollment has taken over since.
+func (c *Controller) Restore(endpoint string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cancel != nil || c.state.ServerURL != endpoint {
+		return false
+	}
+	select {
+	case <-c.ready: // the restored session is newer
+	default:
+	}
+	c.state = State{Phase: "enrolled", Name: c.state.Name, ServerURL: endpoint}
+	return true
+}
+
 func (c *Controller) Start(rawURL, key string) (State, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
