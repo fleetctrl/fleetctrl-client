@@ -39,7 +39,7 @@ const (
 // a copy of this program, which outlives the service and restores itself if
 // the new version does not work.
 func installGuarded(msiPath, newVersion string) error {
-	if err := verifyPublisher(msiPath); err != nil {
+	if err := VerifyPublisher(msiPath); err != nil {
 		return err
 	}
 	dir := filepath.Dir(msiPath)
@@ -104,6 +104,9 @@ func checkPackage(msiPath, staged, expected string, pause time.Duration) error {
 // Guard installs the package and watches the service afterwards. It runs in a
 // copy of the previous client.
 func Guard(msiPath, target string) error {
+	if err := VerifyPublisher(msiPath); err != nil {
+		return err
+	}
 	previous, err := os.Executable()
 	if err != nil {
 		return err

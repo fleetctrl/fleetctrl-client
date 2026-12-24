@@ -112,6 +112,31 @@ jobs:
         working-directory: cmd/ui/frontend
         run: npm test
 
+      - name: Export public signing certificate for the updater
+        if: env.HAS_CODESIGN == 'true'
+        shell: pwsh
+        env:
+          CODESIGN_PFX_BASE64: ${{ secrets.CODESIGN_PFX_BASE64 }}
+          CODESIGN_PFX_PASSWORD: ${{ secrets.CODESIGN_PFX_PASSWORD }}
+        run: |
+          New-Item -ItemType Directory -Force -Path "bin" | Out-Null
+          # Public part only (no private key), published with the release for GPO import.
+          $cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new(
+            [Convert]::FromBase64String($env:CODESIGN_PFX_BASE64), $env:CODESIGN_PFX_PASSWORD,
+            [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet)
+          try {
+            # .NET resolves relative paths against the process directory, so pass an absolute one.
+            $cer = Join-Path (Resolve-Path ".\bin").Path "fleetctrl-codesign.cer"
+            [IO.File]::WriteAllBytes($cer, $cert.Export("Cert"))
+            if ($cert.Subject -eq $cert.Issuer) {
+              $fingerprint = $cert.GetCertHashString([System.Security.Cryptography.HashAlgorithmName]::SHA256)
+              "PUBLISHER_SHA256=$fingerprint" >> $env:GITHUB_ENV
+            }
+            Write-Output "Code signing certificate $($cert.Subject), thumbprint $($cert.Thumbprint), valid until $($cert.NotAfter.ToString('yyyy-MM-dd'))"
+          } finally {
+            $cert.Dispose()
+          }
+
       - name: Build service (Windows)
         shell: pwsh
         run: |
@@ -120,7 +145,13 @@ jobs:
           # Version information, icon, and manifest of the EXE (cmd/main/rsrc_windows_amd64.syso).
           go run ./scripts/winres -version "${{ steps.extract_version.outputs.numeric_version }}"
           if ($LASTEXITCODE -ne 0) { throw "Generating the Windows resources of the service failed" }
-          go build -ldflags "-X KiskaLE/RustDesk-ID/internal/const.Version=$version" -o ".\bin\fleetctrl-client.exe" ".\cmd\main\"
+          $flags = "-X KiskaLE/RustDesk-ID/internal/const.Version=$version"
+          if ($env:HAS_CODESIGN -eq 'true') {
+            $pin = [Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path ".\bin\fleetctrl-codesign.cer").Path))
+            $flags += " -X KiskaLE/RustDesk-ID/internal/publisher.CertificateDER=$pin"
+          }
+          go build -ldflags $flags -o ".\bin\fleetctrl-client.exe" ".\cmd\main\"
+          if ($LASTEXITCODE) { throw "Service build failed" }
           Copy-Item ".\bin\fleetctrl-client.exe" ".\bin\fleetctrl-client-$version.exe" -Force
 
       - name: Build desktop UI (Windows)
@@ -158,19 +189,6 @@ jobs:
           $pfx = Join-Path $env:RUNNER_TEMP "codesign.pfx"
           [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CODESIGN_PFX_BASE64))
           "CODESIGN_PFX_PATH=$pfx" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
-
-          # Public part only (no private key), published with the release for GPO import.
-          $cert = [System.Security.Cryptography.X509Certificates.X509Certificate2]::new(
-            $pfx, $env:CODESIGN_PFX_PASSWORD,
-            [System.Security.Cryptography.X509Certificates.X509KeyStorageFlags]::EphemeralKeySet)
-          try {
-            # .NET resolves relative paths against the process directory, so pass an absolute one.
-            $cer = Join-Path (Resolve-Path ".\bin").Path "fleetctrl-codesign.cer"
-            [IO.File]::WriteAllBytes($cer, $cert.Export("Cert"))
-            Write-Output "Code signing certificate $($cert.Subject), thumbprint $($cert.Thumbprint), valid until $($cert.NotAfter.ToString('yyyy-MM-dd'))"
-          } finally {
-            $cert.Dispose()
-          }
 
       - name: Warn about unsigned build
         if: env.HAS_CODESIGN != 'true'
@@ -218,7 +236,11 @@ jobs:
         shell: pwsh
         run: |
           $version = "${{ steps.extract_version.outputs.version }}"
-          wix build installer/installer.wxs `
+          $publisherArgs = @()
+          if ($env:PUBLISHER_SHA256) {
+            $publisherArgs = @('-d', "PublisherFingerprint=$env:PUBLISHER_SHA256")
+          }
+          wix build installer/installer.wxs @publisherArgs `
             -ext WixToolset.UI.wixext `
             -ext WixToolset.Util.wixext `
             -d Version=${{ steps.extract_version.outputs.numeric_version }} `
@@ -232,6 +254,12 @@ jobs:
         env:
           CODESIGN_PFX_PASSWORD: ${{ secrets.CODESIGN_PFX_PASSWORD }}
         run: .\scripts\sign.ps1 ".\bin\fleetctrl-client-${{ steps.extract_version.outputs.version }}.msi" -PfxPath $env:CODESIGN_PFX_PATH
+
+      - name: Verify the signed release with the updater
+        if: env.HAS_CODESIGN == 'true'
+        shell: pwsh
+        run: |
+          .\bin\fleetctrl-client.exe verify-update ".\bin\fleetctrl-client-${{ steps.extract_version.outputs.version }}.msi"
 
       - name: Remove code signing certificate
         if: always() && env.HAS_CODESIGN == 'true'

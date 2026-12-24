@@ -34,5 +34,5 @@ func TestReportFailure(t *testing.T) {
 }
 
 func TestUnsignedUpdateRejected(t *testing.T) {
-	require.Error(t, verifyPublisher("missing.msi"))
+	require.Error(t, VerifyPublisher("missing.msi"))
 }

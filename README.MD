@@ -165,8 +165,34 @@ The resulting installer will be located at `bin\fleetctrl-client.msi`.
 
 Signing the EXE and MSI files with a certificate that is trusted on managed
 computers lets you allow FleetCtrl by publisher instead of by file hash or path.
-The project uses a self-signed code-signing certificate distributed through
-Group Policy.
+FleetCtrl can verify updates with a self-signed certificate without Active
+Directory or changes to Windows trust stores.
+
+### Installing without Active Directory
+
+Verify the first MSI against a SHA-256 hash obtained independently from the
+publisher before running it as an administrator. Windows may show an unknown
+publisher warning. Older clients that require Windows trust need a one-time
+manual upgrade if Windows does not yet trust the certificate.
+
+Leave the optional publisher checkbox off for FleetCtrl updates alone.
+Selecting it on a fresh install adds the public self-signed certificate to
+the Local Machine Trusted Publishers and Trusted Root Certification Authorities
+stores. Compare the displayed SHA-256 fingerprint with your own copy of the
+certificate before opting in. This grants trust to other code signed with
+that certificate for all users. Uninstall leaves the certificate in place.
+Remove it manually from both stores if it is no longer needed.
+
+For unattended first installs only, opt in explicitly with
+`msiexec /i fleetctrl-client.msi TRUST_FLEETCTRL_PUBLISHER=1 /qn`.
+Upgrades and repairs never enroll a publisher. The private key stays on
+the signing system.
+
+Signed workflow builds embed the public DER certificate as Base64 through
+the Go linker variable `KiskaLE/RustDesk-ID/internal/publisher.CertificateDER`.
+Signing a local build without this setting does not enable automatic updates.
+Run `client.exe verify-update path-to-update.msi` to check the publisher
+without installing the update.
 
 ### Creating the Certificate
 
@@ -213,8 +239,8 @@ via GPO the status is `Valid`.
 ### Signing in GitHub Actions
 
 The `Build and Release` workflow signs the EXE and MSI files when these
-repository secrets exist (otherwise it builds unsigned files and prints a
-warning):
+repository secrets exist. Tagged releases require signing. Manual builds without
+the secrets are unsigned.
 
 | Secret | Value |
 | --- | --- |
@@ -384,7 +410,7 @@ The installer automatically replaces the previous version.
 
 ### Automatic Updates
 
-The installed service and the downloaded MSI must have valid Authenticode signatures from the same certificate. Deploy trust to the local computer before updating. An unsigned development build or a certificate rotation requires a separately verified installation. The updater checks the staged client version against the version offered by the Hub.
+The installed service and downloaded MSI must both have SHA-256 Authenticode signatures matching the exact certificate embedded in the installed service. The updater requires a currently valid code-signing leaf even for timestamped files. CA-issued certificates also require Windows trust. An unsigned development build or a certificate rotation requires a separately verified installation. The updater checks the staged client version against the version offered by the Hub.
 
 The service reports download, installation and failure details at `POST /client/status`. After a restart it confirms the running version on the first successful Hub request. Older hubs can ignore these reports.
 

@@ -234,8 +234,19 @@ Version=1.0.0 -o bin/fleetctrl-client.msi -arch x64
       Impersonate="no"
       Return="ignore" />
 
+    <?ifdef PublisherFingerprint?>
+    <Property Id="TRUST_FLEETCTRL_PUBLISHER" Secure="yes" />
+    <CustomAction Id="TrustPublisherCA" FileRef="ClientExe" ExeCommand="trust-publisher $(var.PublisherFingerprint)"
+      Execute="commit" Impersonate="no" Return="check" />
+    <?endif?>
+
     <!-- Schedule custom actions in the execute sequence -->
     <InstallExecuteSequence>
+      <?ifdef PublisherFingerprint?>
+      <Custom Action="TrustPublisherCA" After="InstallServiceCA"
+        Condition="TRUST_FLEETCTRL_PUBLISHER = &quot;1&quot; AND NOT Installed AND NOT WIX_UPGRADE_DETECTED AND NOT REINSTALL AND NOT REMOVE" />
+      <?endif?>
+
       <!-- Fresh Install: only if not already installed and no upgrade detected -->
       <Custom Action="InstallServiceCA" After="InstallFiles"
         Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED AND NOT REMOVE~=&quot;ALL&quot;" />
@@ -269,6 +280,38 @@ Version=1.0.0 -o bin/fleetctrl-client.msi -arch x64
         Message="There is a problem with this Windows Installer package. A program required for this install to complete could not be run. Review the FleetCtrl installer log at [INSTALLER_LOG_PATH].{{ Action: [2], location: [3], command: [4]}}" />
       <Error Id="1722"
         Message="There is a problem with this Windows Installer package. A program run as part of setup did not finish as expected. Review the FleetCtrl installer log at [INSTALLER_LOG_PATH].{{ Action [2], location: [3], command: [4]}}" />
+
+      <?ifdef PublisherFingerprint?>
+      <Dialog Id="FleetCtrlPublisherDlg" Width="370" Height="270" Title="FleetCtrl Client - Publisher">
+        <Control Id="Title" Type="Text" X="20" Y="15" Width="330" Height="20"
+          Text="{\WixUI_Font_Title}Publisher trust (optional)" />
+        <Control Id="Info" Type="Text" X="20" Y="43" Width="330" Height="30"
+          Text="FleetCtrl verifies its own updates. Leave this option off unless other Windows software also needs to trust this publisher." />
+        <Control Id="Trust" Type="CheckBox" X="20" Y="80" Width="330" Height="18"
+          Property="TRUST_FLEETCTRL_PUBLISHER" CheckBoxValue="1"
+          Text="Trust this signing certificate for all users on this PC" />
+        <Control Id="Scope" Type="Text" X="32" Y="105" Width="310" Height="45"
+          Text="This adds the certificate to Trusted Root Certification Authorities and Trusted Publishers. Trust applies to other code signed with this certificate and remains after uninstall." />
+        <Control Id="Fingerprint" Type="Text" X="20" Y="155" Width="330" Height="20"
+          Text="Verify the SHA-256 fingerprint with your administrator." />
+        <Control Id="Hash" Type="Text" X="20" Y="178" Width="335" Height="40"
+          Text="$(var.PublisherFingerprint)" />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="&amp;Back">
+          <Publish Event="NewDialog" Value="LicenseAgreementDlg" />
+        </Control>
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="&amp;Next">
+          <Publish Event="NewDialog" Value="InstallDirDlg" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="Cancel">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+      </Dialog>
+      <Publish Dialog="LicenseAgreementDlg" Control="Next" Event="NewDialog" Value="FleetCtrlPublisherDlg"
+        Order="10" Condition="LicenseAccepted = &quot;1&quot; AND NOT Installed AND NOT WIX_UPGRADE_DETECTED" />
+      <Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="FleetCtrlPublisherDlg"
+        Order="10" Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED" />
+      <?endif?>
 
       <Dialog Id="FleetCtrlUninstallOptionsDlg" Width="370" Height="270"
         Title="FleetCtrl Client - Uninstall Options">
