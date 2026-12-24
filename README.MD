@@ -183,10 +183,8 @@ certificate before opting in. This grants trust to other code signed with
 that certificate for all users. Uninstall leaves the certificate in place.
 Remove it manually from both stores if it is no longer needed.
 
-For unattended first installs only, opt in explicitly with
-`msiexec /i fleetctrl-client.msi TRUST_FLEETCTRL_PUBLISHER=1 /qn`.
-Upgrades and repairs never enroll a publisher. The private key stays on
-the signing system.
+For unattended deployments, see [Silent installation with publisher trust](#silent-installation-with-publisher-trust).
+The private key stays on the signing system.
 
 Signed workflow builds embed the public DER certificate as Base64 through
 the Go linker variable `KiskaLE/RustDesk-ID/internal/publisher.CertificateDER`.
@@ -315,6 +313,22 @@ msiexec /i .\bin\fleetctrl-client.msi `
   ENROLL_TOKEN="<ENROLLMENT_TOKEN>" `
   SERVER_URL="https://fleetctrl.example.com"
 ```
+
+### Silent installation with publisher trust
+
+On a fresh install of a self-signed release, `TRUST_FLEETCTRL_PUBLISHER=1`
+has the same effect as selecting the publisher checkbox. [Verify the MSI and
+certificate](#installing-without-active-directory) first, then run in an
+elevated PowerShell window.
+
+```powershell
+msiexec /i .\bin\fleetctrl-client.msi /qn TRUST_FLEETCTRL_PUBLISHER=1
+```
+
+You can also add this property to the enrollment command above. It grants
+Windows trust to the signing certificate for all users on the computer.
+Omit it to leave Windows trust unchanged. FleetCtrl updates work either way.
+Upgrades and repairs ignore this property.
 
 ### Connecting a computer
 
