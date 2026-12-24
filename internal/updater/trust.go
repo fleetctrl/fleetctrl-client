@@ -1,6 +1,7 @@
 package updater
 
 import (
+	"KiskaLE/RustDesk-ID/internal/publisher"
 	"context"
 	"fmt"
 	"os"
@@ -11,13 +12,16 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// Verify both files with Windows policy and require the exact same signing
-// certificate. A Hub cannot choose the trust anchor or supply a replacement.
-func verifyPublisher(msi string) error {
+func VerifyPublisher(msi string) error {
 	self, err := os.Executable()
 	if err != nil {
 		return err
 	}
+	selfSigned, err := publisher.Verify(self, msi)
+	if err != nil || selfSigned {
+		return err
+	}
+	// CA-issued releases must additionally pass Windows trust policy.
 	system, err := windows.GetSystemDirectory()
 	if err != nil {
 		return err

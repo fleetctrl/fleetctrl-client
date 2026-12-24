@@ -9,6 +9,7 @@ import (
 	"KiskaLE/RustDesk-ID/internal/ipc/protocol"
 	ipcserver "KiskaLE/RustDesk-ID/internal/ipc/server"
 	"KiskaLE/RustDesk-ID/internal/manager"
+	"KiskaLE/RustDesk-ID/internal/publisher"
 	"KiskaLE/RustDesk-ID/internal/service"
 	synccoordinator "KiskaLE/RustDesk-ID/internal/sync"
 	"KiskaLE/RustDesk-ID/internal/updater"
@@ -231,6 +232,22 @@ func logInstallerExecutionContext(commandName string, serverURL string, isMSI bo
 func main() {
 	if len(os.Args) > 1 {
 		switch os.Args[1] {
+		case "verify-update":
+			if len(os.Args) != 3 {
+				log.Fatal("usage: verify-update <msi>")
+			}
+			if err := updater.VerifyPublisher(os.Args[2]); err != nil {
+				log.Fatal(err)
+			}
+			return
+		case "trust-publisher":
+			if len(os.Args) != 3 {
+				log.Fatal("expected installer certificate fingerprint")
+			}
+			if err := publisher.TrustMachine(os.Args[2]); err != nil {
+				log.Fatal(err)
+			}
+			return
 		case "enroll":
 			if err := enrollCommand(os.Args[2:]); err != nil {
 				fmt.Fprintln(os.Stderr, err)
