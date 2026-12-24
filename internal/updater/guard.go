@@ -39,8 +39,11 @@ const (
 // a copy of this program, which outlives the service and restores itself if
 // the new version does not work.
 func installGuarded(msiPath, newVersion string) error {
+	if err := verifyPublisher(msiPath); err != nil {
+		return err
+	}
 	dir := filepath.Dir(msiPath)
-	if err := checkPackage(msiPath, filepath.Join(dir, stagedName), 15*time.Second); err != nil {
+	if err := checkPackage(msiPath, filepath.Join(dir, stagedName), newVersion, 15*time.Second); err != nil {
 		return fmt.Errorf("the new version cannot run on this computer, keeping the current one: %w", err)
 	}
 	current, err := os.Executable()
@@ -63,7 +66,7 @@ func installGuarded(msiPath, newVersion string) error {
 
 // checkPackage unpacks the package next to it and starts the new client twice,
 // because antivirus software can remove a file some time after it was scanned.
-func checkPackage(msiPath, staged string, pause time.Duration) error {
+func checkPackage(msiPath, staged, expected string, pause time.Duration) error {
 	defer os.RemoveAll(staged)
 	if err := msiexec(fmt.Sprintf(`/a "%s" /qn TARGETDIR="%s"`, msiPath, staged)); err != nil {
 		return fmt.Errorf("unpack: %w", err)
@@ -86,8 +89,11 @@ func checkPackage(msiPath, staged string, pause time.Duration) error {
 			time.Sleep(pause)
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		output, err := exec.CommandContext(ctx, client, VersionCommand).CombinedOutput()
+		output, err := exec.CommandContext(ctx, client, VersionCommand).Output()
 		cancel()
+		if err == nil && string(bytes.TrimSpace(output)) != expected {
+			return fmt.Errorf("package version does not match %s", expected)
+		}
 		if err != nil {
 			return fmt.Errorf("start %s: %w %s", consts.TargetExeName, err, bytes.TrimSpace(output))
 		}

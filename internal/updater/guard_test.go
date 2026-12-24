@@ -84,5 +84,5 @@ func TestCheckPackageRejectsUnreadablePackage(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, packageName)
 	require.NoError(t, os.WriteFile(path, msiSignature, 0600))
-	require.Error(t, checkPackage(path, filepath.Join(dir, stagedName), 0))
+	require.Error(t, checkPackage(path, filepath.Join(dir, stagedName), "1.0.0", 0))
 }

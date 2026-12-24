@@ -18,6 +18,8 @@ const (
 // installation starts, because a failed one can restart the service, which
 // would otherwise try again immediately.
 type attempt struct {
+	ID        string
+	Version   string
 	Hash      string    `json:"hash"`
 	Count     int       `json:"count"`
 	NotBefore time.Time `json:"not_before"`
@@ -44,7 +46,7 @@ func (a attempt) next(info *UpdateInfo, now time.Time) attempt {
 	for i := 1; i < count && delay < maxRetryDelay; i++ {
 		delay *= 2
 	}
-	return attempt{Hash: info.Hash, Count: count, NotBefore: now.Add(min(delay, maxRetryDelay))}
+	return attempt{ID: info.ID, Version: info.Version, Hash: info.Hash, Count: count, NotBefore: now.Add(min(delay, maxRetryDelay))}
 }
 
 func (a attempt) save(dir string) error {
