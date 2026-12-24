@@ -384,6 +384,11 @@ The installer automatically replaces the previous version.
 
 ### Automatic Updates
 
+The installed service and the downloaded MSI must have valid Authenticode signatures from the same certificate. Deploy trust to the local computer before updating. An unsigned development build or a certificate rotation requires a separately verified installation. The updater checks the staged client version against the version offered by the Hub.
+
+The service reports download, installation and failure details at `POST /client/status`. After a restart it confirms the running version on the first successful Hub request. Older hubs can ignore these reports.
+
+
 The service installs the active client version from the hub. Upload MSI packages
 only; the service refuses an EXE file.
 

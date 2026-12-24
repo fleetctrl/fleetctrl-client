@@ -34,9 +34,12 @@ type Updater struct {
 	dir       string
 	install   func(msiPath, newVersion string) error
 
-	mu       sync.Mutex
-	updating bool
-	last     attempt
+	mu          sync.Mutex
+	updating    bool
+	last        attempt
+	pending     attempt
+	reporting   bool
+	retryReport time.Time
 }
 
 var (
@@ -53,6 +56,8 @@ func GetUpdater() *Updater {
 func InitUpdater(serverURL string) {
 	globalUpdaterOnce.Do(func() {
 		globalUpdater = newUpdater(serverURL, filepath.Join(consts.ProgramDataDir, "updates"))
+		globalUpdater.reporting = true
+		globalUpdater.pending = globalUpdater.last
 	})
 }
 
@@ -86,6 +91,10 @@ func CheckUpdateHeader(resp *http.Response) *UpdateInfo {
 // ProcessUpdate handles the update if an update header is present in the response
 // This is called from the HTTP middleware after every request
 func (u *Updater) ProcessUpdate(resp *http.Response) {
+	if resp.Request != nil && strings.HasSuffix(resp.Request.URL.Path, "/client/status") {
+		return
+	}
+	u.confirmStartup()
 	info := CheckUpdateHeader(resp)
 	if info == nil {
 		return
@@ -101,6 +110,7 @@ func (u *Updater) ProcessUpdate(resp *http.Response) {
 	u.updating = true
 	u.last = u.last.next(info, time.Now())
 	current := u.last
+	u.pending = attempt{}
 	u.mu.Unlock()
 
 	// Run update in background
@@ -113,7 +123,14 @@ func (u *Updater) ProcessUpdate(resp *http.Response) {
 
 		utils.Infof("New version available: %s (current: %s)", info.Version, consts.Version)
 
+		u.report(current, "downloading", "")
 		if err := u.downloadAndInstall(info, current); err != nil {
+			if !u.report(current, "failed", err.Error()) && u.reporting {
+				u.mu.Lock()
+				u.pending = current
+				u.retryReport = time.Now().Add(time.Minute)
+				u.mu.Unlock()
+			}
 			utils.Errorf("Update to %s failed, next attempt after %s: %v",
 				info.Version, current.NotBefore.Local().Format(time.DateTime), err)
 		}
@@ -142,6 +159,7 @@ func (u *Updater) downloadAndInstall(info *UpdateInfo, current attempt) error {
 		return fmt.Errorf("hash verification failed: %w", err)
 	}
 	utils.Info("Update downloaded and verified successfully")
+	u.report(current, "installing", "")
 	return u.install(msiPath, info.Version)
 }
 
