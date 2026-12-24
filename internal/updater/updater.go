@@ -52,13 +52,23 @@ func GetUpdater() *Updater {
 	return globalUpdater
 }
 
-// InitUpdater initializes the global updater with the server URL
+// InitUpdater initializes the global updater with the server URL. A later call
+// only switches the URL, since a new enrollment can use another hub.
 func InitUpdater(serverURL string) {
 	globalUpdaterOnce.Do(func() {
 		globalUpdater = newUpdater(serverURL, filepath.Join(consts.ProgramDataDir, "updates"))
 		globalUpdater.reporting = true
 		globalUpdater.pending = globalUpdater.last
 	})
+	globalUpdater.mu.Lock()
+	defer globalUpdater.mu.Unlock()
+	globalUpdater.serverURL = serverURL
+}
+
+func (u *Updater) hubURL() string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.serverURL
 }
 
 func newUpdater(serverURL, dir string) *Updater {
@@ -166,7 +176,7 @@ func (u *Updater) downloadAndInstall(info *UpdateInfo, current attempt) error {
 // download saves the package offered by the hub under a fixed name, so that
 // antivirus rules can refer to it.
 func (u *Updater) download(info *UpdateInfo) (string, error) {
-	resp, err := utils.Get(u.serverURL+"/client/download/"+info.ID, map[string]string{
+	resp, err := utils.Get(u.hubURL()+"/client/download/"+info.ID, map[string]string{
 		"Content-Type": "application/json",
 	})
 	if err != nil {

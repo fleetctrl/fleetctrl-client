@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	winreg "golang.org/x/sys/windows/registry"
@@ -26,6 +27,8 @@ type AuthTransport struct {
 	Tokens    *Tokens
 	AS        *AuthService
 	OnRefresh func(Tokens)
+	// OnRejected is called once if Hub does not know this device anymore.
+	OnRejected func()
 
 	mu sync.Mutex
 
@@ -34,24 +37,43 @@ type AuthTransport struct {
 	lastAttempt     time.Time
 	backoffDuration time.Duration
 	invalidated     bool
+	rejected        bool // guarded by refreshMu
 }
 
+// activeTransport lets a new enrollment replace the session while requests of
+// the previous one are still finishing.
+type activeTransport struct{ atomic.Pointer[AuthTransport] }
+
+func (t *activeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return t.Load().RoundTrip(req)
+}
+
+var (
+	active     activeTransport
+	activeOnce sync.Once
+)
+
 // InitHTTPClient configures http.DefaultClient to use AuthTransport.
-// Pass current tokens and AuthService for refresh; OnRefresh is called when tokens rotate.
-func InitHTTPClient(as *AuthService, tokens *Tokens, onRefresh func(Tokens)) {
+// Pass current tokens and AuthService for refresh; OnRefresh is called when tokens rotate
+// and onRejected when Hub stops recognizing the device. A repeated call replaces the session.
+func InitHTTPClient(as *AuthService, tokens *Tokens, onRefresh func(Tokens), onRejected func()) {
 	// Underlying transport with TLS verify disabled to match existing utils.Get/Put behavior.
 	base := &http.Transport{
 		DisableKeepAlives: true, // reduce risk of implicit retries with reused headers
 	}
 	tr := &AuthTransport{
-		Base:      base,
-		Tokens:    tokens,
-		AS:        as,
-		OnRefresh: onRefresh,
+		Base:       base,
+		Tokens:     tokens,
+		AS:         as,
+		OnRefresh:  onRefresh,
+		OnRejected: onRejected,
 	}
-	http.DefaultClient.Transport = tr
-	// Set a single global timeout to avoid per-call races
-	http.DefaultClient.Timeout = 10 * time.Minute
+	active.Store(tr)
+	activeOnce.Do(func() {
+		http.DefaultClient.Transport = &active
+		// Set a single global timeout to avoid per-call races
+		http.DefaultClient.Timeout = 10 * time.Minute
+	})
 }
 
 func (t *AuthTransport) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -148,6 +170,11 @@ func (t *AuthTransport) ensureFreshTokens(ctx context.Context, failedAccessToken
 	t.refreshMu.Lock()
 	defer t.refreshMu.Unlock()
 
+	// Only a new enrollment helps now, and it brings its own transport.
+	if t.rejected {
+		return ErrNotRegistered
+	}
+
 	// 1. Check if tokens were already refreshed by another goroutine
 	currentAT, currentRT := t.currentTokens()
 	if (currentAT != "" && currentAT != failedAccessToken) ||
@@ -204,6 +231,14 @@ func (t *AuthTransport) ensureFreshTokens(ctx context.Context, failedAccessToken
 	if recoverErr == nil {
 		t.resetBackoff()
 		return nil
+	}
+
+	if errors.Is(recoverErr, ErrNotRegistered) {
+		t.rejected = true
+		if t.OnRejected != nil {
+			t.OnRejected()
+		}
+		return recoverErr
 	}
 
 	// 5. Update backoff on failure
@@ -331,6 +366,9 @@ func (t *AuthTransport) RecoverLocked(ctx context.Context) error {
 		return err
 	}
 	defer drainAndClose(res.Body)
+	if unknownDevice(res) {
+		return ErrNotRegistered
+	}
 	if res.StatusCode != http.StatusOK {
 		return errors.New("POST chyba pri obnoveni tokenu pres recover")
 	}

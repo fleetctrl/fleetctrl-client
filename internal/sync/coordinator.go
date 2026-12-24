@@ -161,6 +161,19 @@ func (c *Coordinator) GetRun(ctx context.Context, id string) (database.SyncRun, 
 	return c.repo.GetSyncRun(ctx, id)
 }
 
+// Wait blocks until the runs that are active now have ended.
+func (c *Coordinator) Wait() {
+	c.mu.Lock()
+	var pending []chan struct{}
+	for _, active := range c.active {
+		pending = append(pending, active.done)
+	}
+	c.mu.Unlock()
+	for _, done := range pending {
+		<-done
+	}
+}
+
 func (c *Coordinator) IsRunning() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()

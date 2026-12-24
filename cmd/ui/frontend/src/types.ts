@@ -52,7 +52,7 @@ export interface AppEvent {
 }
 
 export interface EnrollmentStatus {
-  phase: 'idle' | 'starting' | 'pending' | 'saving' | 'failed' | 'cancelled' | 'enrolled'
+  phase: 'idle' | 'starting' | 'pending' | 'saving' | 'failed' | 'cancelled' | 'enrolled' | 'unregistered'
   name: string
   server_url: string
   can_manage: boolean

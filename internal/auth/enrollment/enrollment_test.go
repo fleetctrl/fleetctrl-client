@@ -238,3 +238,57 @@ func TestOfflineStartupCanBeCancelled(t *testing.T) {
 	require.Eventually(t, func() bool { return controller.Status().Phase == "cancelled" }, time.Second, time.Millisecond)
 	require.Empty(t, store.key)
 }
+
+func TestRejectedDeviceCanEnrollAgain(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(201)
+		io.WriteString(w, `{"device_id":"new","tokens":{"access_token":"access","refresh_token":"refresh"}}`)
+	}))
+	defer server.Close()
+	store := &memoryStore{}
+	controller, err := New(t.Context(), Config{Name: "PC", DeviceID: "old", ServerURL: server.URL}, store, testProof)
+	require.NoError(t, err)
+	require.Equal(t, "old", (<-controller.Ready()).DeviceID)
+	_, err = controller.Start("", "key")
+	require.Error(t, err)
+
+	controller.Reject()
+	require.Equal(t, State{Phase: "unregistered", Name: "PC", ServerURL: server.URL + "/api"}, controller.Status())
+	_, err = controller.Start("", "key")
+	require.NoError(t, err)
+	require.Eventually(t, func() bool { return controller.Status().Phase == "enrolled" }, time.Second, time.Millisecond)
+	require.Equal(t, "new", store.saved.DeviceID)
+
+	// A late answer about the old identity must not hide the new one.
+	controller.Reject()
+	require.Equal(t, "enrolled", controller.Status().Phase)
+	require.Equal(t, "new", (<-controller.Ready()).DeviceID)
+}
+
+func TestRestoreAfterRejection(t *testing.T) {
+	c := challenge()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(201)
+		json.NewEncoder(w).Encode(c)
+	}))
+	defer server.Close()
+	endpoint := server.URL + "/api"
+	controller, err := New(t.Context(), Config{DeviceID: "device", ServerURL: endpoint}, &memoryStore{}, testProof)
+	require.NoError(t, err)
+	<-controller.Ready()
+	controller.Reject()
+	require.False(t, controller.Restore("https://another.example/api"))
+	require.True(t, controller.Restore(endpoint))
+	require.Equal(t, "enrolled", controller.Status().Phase)
+
+	// An attempt started by the user takes precedence.
+	controller.Reject()
+	state, err := controller.Start("", "")
+	require.NoError(t, err)
+	require.True(t, controller.Active())
+	require.False(t, controller.Restore(endpoint))
+	require.Eventually(t, func() bool { return controller.Status().Phase == "pending" }, time.Second, time.Millisecond)
+	require.NoError(t, controller.Cancel(state.Attempt))
+	require.Eventually(t, func() bool { return !controller.Active() }, time.Second, time.Millisecond)
+	require.True(t, controller.Restore(endpoint))
+}

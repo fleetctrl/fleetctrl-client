@@ -2,11 +2,12 @@ package auth
 
 import (
 	"KiskaLE/RustDesk-ID/internal/auth/enrollment"
+	consts "KiskaLE/RustDesk-ID/internal/const"
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 )
@@ -14,6 +15,8 @@ import (
 var (
 	ErrInvalidRefreshToken = errors.New("invalid refresh token")
 	ErrRecoveryFailed      = errors.New("token recovery failed")
+	// ErrNotRegistered means that Hub does not know the key of this device.
+	ErrNotRegistered = errors.New("device is not registered")
 )
 
 type AuthService struct {
@@ -29,22 +32,15 @@ func NewAuthService(serverURL string) *AuthService {
 
 var tokenClient = &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
-func (as *AuthService) IsEnrolled(deviceID string) (bool, error) {
-	if strings.TrimSpace(deviceID) == "" {
-		return false, errors.New("missing device ID")
+// RestoreSession opens a session for the identity saved on this computer. It
+// returns ErrNotRegistered only if Hub answered that it does not know the device.
+func (as *AuthService) RestoreSession() (Tokens, error) {
+	if saved, err := LoadRefreshToken(consts.ProgramDataDir+"/tokens", "refresh_token.txt"); err == nil && saved != "" {
+		if tokens, err := as.RefreshTokens(saved); err == nil {
+			return tokens, nil
+		}
 	}
-	res, err := tokenClient.Get(as.serverURL + "/devices/" + url.PathEscape(deviceID) + "/is-enrolled")
-	if err != nil {
-		return false, err
-	}
-	defer res.Body.Close()
-	if res.StatusCode == 404 {
-		return false, nil
-	}
-	if res.StatusCode != 200 {
-		return false, errors.New("cannot verify registration")
-	}
-	return true, nil
+	return as.RecoverTokens()
 }
 
 func (as *AuthService) RefreshTokens(refreshToken string) (Tokens, error) {
@@ -77,7 +73,10 @@ func (as *AuthService) requestTokens(path string, data map[string]string, reject
 		return Tokens{}, err
 	}
 	defer res.Body.Close()
-	if res.StatusCode == 401 {
+	if res.StatusCode == http.StatusUnauthorized {
+		if unknownDevice(res) {
+			return Tokens{}, ErrNotRegistered
+		}
 		return Tokens{}, rejected
 	}
 	var result enrollment.Result
@@ -85,4 +84,15 @@ func (as *AuthService) requestTokens(path string, data map[string]string, reject
 		return Tokens{}, errors.New("token request failed")
 	}
 	return result.Tokens, nil
+}
+
+// unknownDevice tells a missing registration apart from the other reasons for a
+// 401, such as a wrong clock. The message is part of the Hub device API.
+func unknownDevice(res *http.Response) bool {
+	var body struct {
+		Error string `json:"error"`
+	}
+	return res.StatusCode == http.StatusUnauthorized &&
+		json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&body) == nil &&
+		strings.Contains(body.Error, "Unknown device jkt")
 }

@@ -190,6 +190,15 @@ func SaveRefershToken(refreshToken string, path string, fileName string) error {
 	return os.WriteFile(path+"/"+fileName, []byte(enc), 0600)
 }
 
+// ClearRefreshToken removes a session that Hub no longer accepts.
+func ClearRefreshToken() error {
+	err := os.Remove(filepath.Join(consts.ProgramDataDir, "tokens", "refresh_token.txt"))
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
 func savePrivJWK(priv *ecdsa.PrivateKey, path string, fileName string) error {
 	// check if folder exists, if not create it
 	if _, err := os.Stat(path); os.IsNotExist(err) {

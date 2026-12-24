@@ -368,6 +368,11 @@ Enrollment preserves the machine key across retries. A registered computer
 keeps its existing Hub and device ID during upgrades and reinstalls. To remove
 this association, follow the explicit device data removal steps below.
 
+If Hub no longer recognizes a computer, for example because it was deleted there,
+the service pauses synchronization even though the computer still has its saved
+credentials. FleetCtrl then asks to register it again. Use the desktop app or
+`fleetctrl enroll` as for a first connection. A Hub outage does not trigger this.
+
 ### Manual Service-Only Installation
 
 This option installs only the Windows service. It does not copy the desktop UI
