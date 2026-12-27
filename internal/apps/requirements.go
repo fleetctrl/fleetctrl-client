@@ -3,7 +3,6 @@ package apps
 import (
 	"KiskaLE/RustDesk-ID/internal/models"
 	"KiskaLE/RustDesk-ID/internal/utils"
-	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -51,6 +50,10 @@ func CheckRequirements(release models.AssignedRelease, serverURL string) (bool, 
 
 // checkSingleRequirement downloads and executes a single requirement script
 func checkSingleRequirement(req models.ReleaseRequirement, serverURL string) (bool, error) {
+	if !req.RunAsSystem {
+		return false, legacyScriptError("requirement", req.ScriptName)
+	}
+
 	// Download requirement script
 	downloadURL := fmt.Sprintf("%s/apps/requirement/download/%s", serverURL, req.ID)
 	utils.Infof("Downloading requirement script from: %s", downloadURL)
@@ -103,17 +106,8 @@ func checkSingleRequirement(req models.ReleaseRequirement, serverURL string) (bo
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	var output []byte
-
-	if req.RunAsSystem {
-		// Run directly as SYSTEM (service context)
-		utils.Info("Running requirement script as SYSTEM")
-		output, err = runScriptAsSystem(ctx, scriptPath, tempDir)
-	} else {
-		// Run as currently logged in user
-		utils.Info("Running requirement script as current user")
-		output, err = runScriptAsUser(ctx, scriptPath)
-	}
+	utils.Info("Running requirement script as SYSTEM")
+	output, err := runScriptAsSystem(ctx, scriptPath, tempDir)
 
 	if err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
@@ -156,35 +150,4 @@ func runScriptAsSystem(ctx context.Context, scriptPath, workDir string) ([]byte,
 	cmd.Dir = workDir
 
 	return cmd.Output()
-}
-
-// runScriptAsUser runs a PowerShell script as the user working at the
-// computer and returns its standard output. The script stays in the service's
-// temp directory, which the user cannot open, so the user gets read access to
-// the script file alone.
-func runScriptAsUser(ctx context.Context, scriptPath string) ([]byte, error) {
-	session, err := utils.OpenUserSession()
-	if err != nil {
-		return nil, fmt.Errorf("failed to open session of logged on user: %v", err)
-	}
-	defer session.Close()
-	utils.Infof("Running requirement script as user %s (session %d)", session.User, session.ID)
-
-	if err := session.GrantRead(scriptPath); err != nil {
-		return nil, fmt.Errorf("failed to give the user access to the script: %v", err)
-	}
-
-	var stdout, stderr bytes.Buffer
-	args := []string{utils.PowerShellPath(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", scriptPath}
-	exitCode, err := session.Run(ctx, args, &stdout, &stderr)
-	if err != nil {
-		return nil, err
-	}
-	if exitCode != 0 {
-		if msg := strings.TrimSpace(stderr.String()); msg != "" {
-			return nil, fmt.Errorf("exit status %d: %s", exitCode, msg)
-		}
-		return nil, fmt.Errorf("exit status %d", exitCode)
-	}
-	return stdout.Bytes(), nil
 }

@@ -3,7 +3,6 @@ package apps
 import (
 	"KiskaLE/RustDesk-ID/internal/models"
 	"KiskaLE/RustDesk-ID/internal/utils"
-	"bytes"
 	"context"
 	"fmt"
 	"net/http"
@@ -21,7 +20,6 @@ const defaultInstallScriptTimeout = 300 * time.Second
 var (
 	downloadReleaseScriptFunc           = downloadReleaseScript
 	executePowerShellScriptAsSystemFunc = executePowerShellScriptAsSystem
-	executePowerShellScriptAsUserFunc   = executePowerShellScriptAsUser
 	tempDirFunc                         = os.TempDir
 	newUUIDFunc                         = func() string { return uuid.New().String() }
 	httpGetFunc                         = func(url string, headers map[string]string) (*http.Response, error) { return utils.Get(url, headers) }
@@ -45,6 +43,10 @@ func runInstallScriptForPhase(release models.AssignedRelease, serverURL, phase s
 		return fmt.Errorf("%s-install script %s has unsupported engine %q", phase, script.ID, script.Engine)
 	}
 
+	if !script.RunAsSystem {
+		return legacyScriptError(phase+"-install", script.ScriptName)
+	}
+
 	scriptPath, workDir, cleanup, err := downloadReleaseScriptFunc(*script, serverURL)
 	if err != nil {
 		return fmt.Errorf("failed to download %s-install script: %v", phase, err)
@@ -59,14 +61,8 @@ func runInstallScriptForPhase(release models.AssignedRelease, serverURL, phase s
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
-	var result scriptExecutionResult
-	if script.RunAsSystem {
-		utils.Infof("Running %s-install script %s as SYSTEM", phase, script.ScriptName)
-		result, err = executePowerShellScriptAsSystemFunc(ctx, scriptPath, workDir)
-	} else {
-		utils.Infof("Running %s-install script %s as current user", phase, script.ScriptName)
-		result, err = executePowerShellScriptAsUserFunc(ctx, scriptPath, workDir)
-	}
+	utils.Infof("Running %s-install script %s as SYSTEM", phase, script.ScriptName)
+	result, err := executePowerShellScriptAsSystemFunc(ctx, scriptPath, workDir)
 
 	output := strings.TrimSpace(string(result.Output))
 	if output != "" {
@@ -189,29 +185,4 @@ func executePowerShellScriptAsSystem(ctx context.Context, scriptPath, workDir st
 		Output:   output,
 		ExitCode: 0,
 	}, nil
-}
-
-// executePowerShellScriptAsUser runs the script as the user working at the
-// computer. The script stays in the service's temp directory, which the user
-// cannot open, so the user gets read access to the script file alone, and the
-// script starts in the user's profile directory instead of workDir.
-func executePowerShellScriptAsUser(ctx context.Context, scriptPath, workDir string) (scriptExecutionResult, error) {
-	session, err := utils.OpenUserSession()
-	if err != nil {
-		return scriptExecutionResult{}, fmt.Errorf("failed to open session of logged on user: %v", err)
-	}
-	defer session.Close()
-	utils.Infof("Running install script as user %s (session %d)", session.User, session.ID)
-
-	if err := session.GrantRead(scriptPath); err != nil {
-		return scriptExecutionResult{}, fmt.Errorf("failed to give the user access to the script: %v", err)
-	}
-
-	var output bytes.Buffer
-	args := append([]string{utils.PowerShellPath()}, powerShellScriptArgs(scriptPath)...)
-	exitCode, err := session.Run(ctx, args, &output, &output)
-	if err != nil {
-		return scriptExecutionResult{Output: output.Bytes()}, err
-	}
-	return scriptExecutionResult{Output: output.Bytes(), ExitCode: exitCode}, nil
 }
