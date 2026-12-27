@@ -22,7 +22,6 @@ import (
 func restoreInstallScriptDeps() func() {
 	originalDownload := downloadReleaseScriptFunc
 	originalSystem := executePowerShellScriptAsSystemFunc
-	originalUser := executePowerShellScriptAsUserFunc
 	originalTempDir := tempDirFunc
 	originalUUID := newUUIDFunc
 	originalHTTPGet := httpGetFunc
@@ -32,7 +31,6 @@ func restoreInstallScriptDeps() func() {
 	return func() {
 		downloadReleaseScriptFunc = originalDownload
 		executePowerShellScriptAsSystemFunc = originalSystem
-		executePowerShellScriptAsUserFunc = originalUser
 		tempDirFunc = originalTempDir
 		newUUIDFunc = originalUUID
 		httpGetFunc = originalHTTPGet
@@ -69,37 +67,18 @@ func TestRunInstallScriptForPhase(t *testing.T) {
 		assert.Contains(t, err.Error(), `unsupported engine "bash"`)
 	})
 
-	t.Run("uses current user executor", func(t *testing.T) {
+	t.Run("blocks legacy post script before downloading the pre script", func(t *testing.T) {
 		defer restoreInstallScriptDeps()()
-
-		cleanupCalled := false
 		downloadReleaseScriptFunc = func(script models.ReleaseScript, serverURL string) (string, string, func(), error) {
-			return "C:\\Temp\\script.ps1", "C:\\Temp", func() { cleanupCalled = true }, nil
+			t.Fatal("download started despite legacy post script")
+			return "", "", nil, nil
 		}
-
-		systemCalled := false
-		executePowerShellScriptAsSystemFunc = func(ctx context.Context, scriptPath, workDir string) (scriptExecutionResult, error) {
-			systemCalled = true
-			return scriptExecutionResult{}, nil
-		}
-
-		userCalled := false
-		executePowerShellScriptAsUserFunc = func(ctx context.Context, scriptPath, workDir string) (scriptExecutionResult, error) {
-			userCalled = true
-			assert.Equal(t, "C:\\Temp\\script.ps1", scriptPath)
-			assert.Equal(t, "C:\\Temp", workDir)
-			return scriptExecutionResult{Output: []byte("ok"), ExitCode: 0}, nil
-		}
-
-		release := models.AssignedRelease{
-			ID:      "rel-1",
-			Scripts: []models.ReleaseScript{{ID: "script-1", Phase: "before_install", Engine: "powershell", ScriptName: "script.ps1"}},
-		}
-
-		require.NoError(t, runInstallScriptForPhase(release, "https://server", "before_install"))
-		assert.True(t, userCalled)
-		assert.False(t, systemCalled)
-		assert.True(t, cleanupCalled)
+		release := models.AssignedRelease{Scripts: []models.ReleaseScript{
+			{Phase: "pre", Engine: "powershell", RunAsSystem: true},
+			{Phase: "post", Engine: "powershell", ScriptName: "legacy.ps1"},
+		}}
+		require.ErrorContains(t, NewManager().Install(context.Background(), release, ""), "legacy.ps1")
+		require.ErrorContains(t, runInstallScriptForPhase(release, "", "post"), "legacy.ps1")
 	})
 
 	t.Run("uses system executor when configured", func(t *testing.T) {
@@ -113,10 +92,6 @@ func TestRunInstallScriptForPhase(t *testing.T) {
 		executePowerShellScriptAsSystemFunc = func(ctx context.Context, scriptPath, workDir string) (scriptExecutionResult, error) {
 			systemCalled = true
 			return scriptExecutionResult{ExitCode: 0}, nil
-		}
-		executePowerShellScriptAsUserFunc = func(ctx context.Context, scriptPath, workDir string) (scriptExecutionResult, error) {
-			t.Fatal("did not expect user executor to be called")
-			return scriptExecutionResult{}, nil
 		}
 
 		release := models.AssignedRelease{
@@ -134,13 +109,13 @@ func TestRunInstallScriptForPhase(t *testing.T) {
 		downloadReleaseScriptFunc = func(script models.ReleaseScript, serverURL string) (string, string, func(), error) {
 			return "C:\\Temp\\script.ps1", "C:\\Temp", func() {}, nil
 		}
-		executePowerShellScriptAsUserFunc = func(ctx context.Context, scriptPath, workDir string) (scriptExecutionResult, error) {
+		executePowerShellScriptAsSystemFunc = func(ctx context.Context, scriptPath, workDir string) (scriptExecutionResult, error) {
 			return scriptExecutionResult{}, errors.New("boom")
 		}
 
 		release := models.AssignedRelease{
 			ID:      "rel-1",
-			Scripts: []models.ReleaseScript{{ID: "script-1", Phase: "before_install", Engine: "powershell", ScriptName: "script.ps1"}},
+			Scripts: []models.ReleaseScript{{ID: "script-1", Phase: "before_install", Engine: "powershell", ScriptName: "script.ps1", RunAsSystem: true}},
 		}
 
 		err := runInstallScriptForPhase(release, "https://server", "before_install")
@@ -154,13 +129,13 @@ func TestRunInstallScriptForPhase(t *testing.T) {
 		downloadReleaseScriptFunc = func(script models.ReleaseScript, serverURL string) (string, string, func(), error) {
 			return "C:\\Temp\\script.ps1", "C:\\Temp", func() {}, nil
 		}
-		executePowerShellScriptAsUserFunc = func(ctx context.Context, scriptPath, workDir string) (scriptExecutionResult, error) {
+		executePowerShellScriptAsSystemFunc = func(ctx context.Context, scriptPath, workDir string) (scriptExecutionResult, error) {
 			return scriptExecutionResult{ExitCode: 12}, nil
 		}
 
 		release := models.AssignedRelease{
 			ID:      "rel-1",
-			Scripts: []models.ReleaseScript{{ID: "script-1", Phase: "before_install", Engine: "powershell", ScriptName: "script.ps1"}},
+			Scripts: []models.ReleaseScript{{ID: "script-1", Phase: "before_install", Engine: "powershell", ScriptName: "script.ps1", RunAsSystem: true}},
 		}
 
 		err := runInstallScriptForPhase(release, "https://server", "before_install")
@@ -174,14 +149,14 @@ func TestRunInstallScriptForPhase(t *testing.T) {
 		downloadReleaseScriptFunc = func(script models.ReleaseScript, serverURL string) (string, string, func(), error) {
 			return "C:\\Temp\\script.ps1", "C:\\Temp", func() {}, nil
 		}
-		executePowerShellScriptAsUserFunc = func(ctx context.Context, scriptPath, workDir string) (scriptExecutionResult, error) {
+		executePowerShellScriptAsSystemFunc = func(ctx context.Context, scriptPath, workDir string) (scriptExecutionResult, error) {
 			<-ctx.Done()
 			return scriptExecutionResult{}, ctx.Err()
 		}
 
 		release := models.AssignedRelease{
 			ID:      "rel-1",
-			Scripts: []models.ReleaseScript{{ID: "script-1", Phase: "before_install", Engine: "powershell", ScriptName: "script.ps1", TimeoutSeconds: 1}},
+			Scripts: []models.ReleaseScript{{ID: "script-1", Phase: "before_install", Engine: "powershell", ScriptName: "script.ps1", RunAsSystem: true, TimeoutSeconds: 1}},
 		}
 
 		start := time.Now()

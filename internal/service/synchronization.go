@@ -162,7 +162,15 @@ func (ms *MainService) refreshAssignedApplicationStates(ctx context.Context, ass
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		installed, err := ms.apps.IsInstalled(ctx, releases[state.ReleaseID], ms.serverURL)
+		release := releases[state.ReleaseID]
+		if release.Action == "install" {
+			if err := apps.ValidateInstallScripts(release); err != nil {
+				result.Errors++
+				ms.reportReleaseInstallState(release.ID, apps.ReleaseInstallStateError, nil, err.Error())
+				continue
+			}
+		}
+		installed, err := ms.apps.IsInstalled(ctx, release, ms.serverURL)
 		checkedAt := time.Now().UTC()
 		if err != nil {
 			result.Errors++
@@ -255,6 +263,20 @@ func (ms *MainService) ReconcileAssignedApplications(ctx context.Context) (Appli
 		release := app.Releases[len(app.Releases)-1]
 		if release.AssignType == "exclude" {
 			continue
+		}
+
+		// Refresh already reports this configuration error. Never remove an
+		// installed app for a reinstall that cannot proceed.
+		if release.Action == "install" {
+			if err := apps.ValidateInstallScripts(release); err != nil {
+				if app.ReinstallRequestedAt != nil {
+					now := time.Now().UnixMilli()
+					if reportErr := apps.ReportReinstallResult(ms.serverURL, release.ID, apps.ReleaseInstallStateError, nil, &now, err.Error(), *app.ReinstallRequestedAt); reportErr != nil {
+						utils.Errorf("Failed to acknowledge blocked reinstall of release %s: %v", release.ID, reportErr)
+					}
+				}
+				continue
+			}
 		}
 
 		installed, detectErr := ms.apps.IsInstalled(ctx, release, ms.serverURL)

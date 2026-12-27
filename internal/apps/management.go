@@ -42,6 +42,9 @@ func (Manager) Uninstall(ctx context.Context, release models.AssignedRelease, se
 
 // InstallApp installs an application based on its release type
 func (m Manager) Install(ctx context.Context, release models.AssignedRelease, serverURL string) error {
+	if err := ValidateInstallScripts(release); err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(ctx, consts.AppInstallTimeout)
 	defer cancel()
 
@@ -94,6 +97,9 @@ func (Manager) IsInstalled(ctx context.Context, release models.AssignedRelease, 
 }
 
 func (Manager) Update(ctx context.Context, release models.AssignedRelease, serverURL string) (UpdateResult, error) {
+	if err := ValidateInstallScripts(release); err != nil {
+		return UpdateResult{}, err
+	}
 	ctx, cancel := context.WithTimeout(ctx, consts.AppInstallTimeout)
 	defer cancel()
 
