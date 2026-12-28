@@ -24,6 +24,7 @@ export interface Overview {
 }
 
 export interface ManagedApp {
+  icon_file_id?: string
   release_id: string
   app_id: string
   display_name: string

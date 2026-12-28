@@ -74,6 +74,8 @@ var migrations = []string{
 	);`,
 	`ALTER TABLE managed_app_states ADD COLUMN failed_operation TEXT;
 	ALTER TABLE managed_app_states ADD COLUMN operation_error TEXT;`,
+	`ALTER TABLE managed_app_states ADD COLUMN icon_file_id TEXT;
+    CREATE TABLE app_icons (file_id TEXT PRIMARY KEY, png BLOB NOT NULL);`,
 }
 
 func (r *SQLiteRepository) migrate(ctx context.Context) error {

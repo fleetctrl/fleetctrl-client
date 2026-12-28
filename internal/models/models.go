@@ -62,6 +62,7 @@ type AssignedRelease struct {
 }
 
 type AssignedApp struct {
+	IconFileID  string            `json:"icon_file_id,omitempty"`
 	ID          string            `json:"id"`
 	DisplayName string            `json:"display_name"`
 	Publisher   string            `json:"publisher"`

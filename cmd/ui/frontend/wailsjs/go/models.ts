@@ -46,6 +46,7 @@ export namespace database {
 		}
 	}
 	export class ManagedAppState {
+	    icon_file_id?: string;
 	    release_id: string;
 	    app_id: string;
 	    display_name: string;
@@ -81,6 +82,7 @@ export namespace database {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.release_id = source["release_id"];
 	        this.app_id = source["app_id"];
+	        this.icon_file_id = source["icon_file_id"];
 	        this.display_name = source["display_name"];
 	        this.publisher = source["publisher"];
 	        this.version = source["version"];

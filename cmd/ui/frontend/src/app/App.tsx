@@ -124,7 +124,7 @@ function Dashboard({ name }: { name: string }) {
       {sidebar && (
         <Sidebar
           apps={applications}
-          {...{ selection, select, commands }}
+          {...{ selection, select, commands, tabs, current, activate }}
           service={loading ? 'loading' : overview?.service_available ? 'success' : 'error'}
         />
       )}

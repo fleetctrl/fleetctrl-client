@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"time"
 
+	"KiskaLE/RustDesk-ID/internal/appicons"
 	"KiskaLE/RustDesk-ID/internal/apps"
 	"KiskaLE/RustDesk-ID/internal/database"
 	"KiskaLE/RustDesk-ID/internal/inventory"
@@ -87,6 +88,7 @@ func (ms *MainService) fetchAssignedApps(ctx context.Context) ([]models.Assigned
 	}
 
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-FleetCtrl-App-Icons", "1")
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("load assigned applications: %w", err)
@@ -113,7 +115,7 @@ func stateFromAssignment(app models.AssignedApp, release models.AssignedRelease)
 	}
 
 	return database.ManagedAppState{
-		ReleaseID: release.ID, AppID: app.ID, DisplayName: app.DisplayName,
+		ReleaseID: release.ID, AppID: app.ID, DisplayName: app.DisplayName, IconFileID: app.IconFileID,
 		Publisher: app.Publisher, Version: release.Version, InstallerType: release.InstallerType,
 		WingetID: wingetID, AssignType: release.AssignType, DesiredAction: release.Action,
 		DetectedStatus: database.DetectionUnknown, OperationStatus: database.OperationIdle,
@@ -157,6 +159,8 @@ func (ms *MainService) refreshAssignedApplicationStates(ctx context.Context, ass
 		return result, fmt.Errorf("save assignments: %w", err)
 	}
 
+	// Icon downloads must never delay detection or installation.
+	go appicons.Sync(ctx, repo, ms.serverURL)
 	result.Total = len(states)
 	for _, state := range states {
 		if err := ctx.Err(); err != nil {

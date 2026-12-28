@@ -116,17 +116,17 @@ func (r *SQLiteRepository) UpsertAssignedApps(ctx context.Context, apps []Manage
 		}
 		wingetID := nullableString(app.WingetID)
 		_, err = tx.ExecContext(ctx, `INSERT INTO managed_app_states
-			(release_id, app_id, display_name, publisher, version, installer_type, winget_id,
+			(release_id, app_id, display_name, publisher, version, installer_type, winget_id, icon_file_id,
 			 assign_type, desired_action, detected_status, operation_status, last_seen_on_server_at,
 			 assignment_removed_at, created_at, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
 			ON CONFLICT(release_id) DO UPDATE SET app_id=excluded.app_id, display_name=excluded.display_name,
 			 publisher=excluded.publisher, version=excluded.version, installer_type=excluded.installer_type,
-			 winget_id=excluded.winget_id, assign_type=excluded.assign_type,
+			 winget_id=excluded.winget_id, icon_file_id=excluded.icon_file_id, assign_type=excluded.assign_type,
 			 desired_action=excluded.desired_action, last_seen_on_server_at=excluded.last_seen_on_server_at,
 			 assignment_removed_at=NULL, updated_at=excluded.updated_at`,
 			app.ReleaseID, app.AppID, app.DisplayName, nullableString(app.Publisher), nullableString(app.Version),
-			app.InstallerType, wingetID, app.AssignType, app.DesiredAction, DetectionUnknown,
+			app.InstallerType, wingetID, nullableString(app.IconFileID), app.AssignType, app.DesiredAction, DetectionUnknown,
 			OperationIdle, observedAt, observedAt, observedAt)
 		if err != nil {
 			return err
@@ -168,6 +168,12 @@ func (r *SQLiteRepository) UpsertAssignedApps(ctx context.Context, apps []Manage
 		if err := insertEvent(ctx, tx, AppEvent{ReleaseID: item[0], AppID: item[1], EventType: "assignment_removed", Source: "server", CreatedAt: observedAt}); err != nil {
 			return err
 		}
+	}
+	// Keep the cache only as long as a visible assignment references the icon.
+	if _, err := tx.ExecContext(ctx, `DELETE FROM app_icons WHERE file_id NOT IN
+        (SELECT icon_file_id FROM managed_app_states WHERE assignment_removed_at IS NULL
+         AND desired_action='install' AND icon_file_id IS NOT NULL)`); err != nil {
+		return err
 	}
 	return tx.Commit()
 }
@@ -250,7 +256,7 @@ func scanApp(row interface{ Scan(...any) error }) (ManagedAppState, error) {
 		&app.InstallerType, &winget, &app.AssignType, &app.DesiredAction, &app.DetectedStatus,
 		&app.OperationStatus, &app.FirstSeenInstalledAt, &app.InstalledByClientAt,
 		&app.LastCheckedAt, &app.LastSeenOnServerAt, &app.AssignmentRemovedAt, &lastError,
-		&app.CreatedAt, &app.UpdatedAt)
+		&app.CreatedAt, &app.UpdatedAt, &app.IconFileID)
 	app.Publisher, app.Version, app.WingetID, app.LastError = publisher.String, version.String, winget.String, lastError.String
 	return app, err
 }
@@ -259,8 +265,9 @@ func (r *SQLiteRepository) ListManagedApps(ctx context.Context) ([]ManagedAppSta
 	rows, err := r.db.QueryContext(ctx, `SELECT release_id, app_id, display_name, publisher, version,
 		installer_type, winget_id, assign_type, desired_action, detected_status, operation_status,
 		first_seen_installed_at, installed_by_client_at, last_checked_at, last_seen_on_server_at,
-		assignment_removed_at, last_error, created_at, updated_at
-		FROM managed_app_states WHERE assignment_removed_at IS NULL ORDER BY display_name COLLATE NOCASE`)
+		assignment_removed_at, last_error, created_at, updated_at, COALESCE(app_icons.file_id, '')
+        FROM managed_app_states LEFT JOIN app_icons ON app_icons.file_id=managed_app_states.icon_file_id
+        WHERE assignment_removed_at IS NULL ORDER BY display_name COLLATE NOCASE`)
 	if err != nil {
 		return nil, err
 	}

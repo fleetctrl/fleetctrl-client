@@ -36,6 +36,9 @@ const filterIcons = {
 }
 
 interface SidebarProps {
+  tabs: ManagedApp[]
+  current?: ManagedApp
+  activate: (id: string) => void
   apps: ManagedApp[]
   selection: Selection
   select: (selection: Selection) => void
@@ -43,7 +46,7 @@ interface SidebarProps {
   commands: () => void
 }
 
-export function Sidebar({ apps, selection, select, service, commands }: SidebarProps) {
+export function Sidebar({ apps, selection, select, service, commands, tabs, current, activate }: SidebarProps) {
   const sources = [...new Set(apps.map((app) => app.installer_type))].sort()
   return (
     <aside className="flex min-h-0 flex-col px-2 text-sidebar-foreground">
@@ -63,7 +66,7 @@ export function Sidebar({ apps, selection, select, service, commands }: SidebarP
             <button
               key={filter}
               className="rail-button"
-              aria-pressed={'filter' in selection && selection.filter === filter}
+              aria-pressed={!current && 'filter' in selection && selection.filter === filter}
               onClick={() => select({ filter })}
             >
               <Icon
@@ -89,12 +92,25 @@ export function Sidebar({ apps, selection, select, service, commands }: SidebarP
           <button
             key={source}
             className="rail-button"
-            aria-pressed={'source' in selection && selection.source === source}
+            aria-pressed={!current && 'source' in selection && selection.source === source}
             onClick={() => select({ source })}
           >
             {source === 'winget' ? <Boxes /> : <Package />}
             <span className="truncate">{sourceName(source)}</span>
             <span className="count">{apps.filter((app) => app.installer_type === source).length}</span>
+          </button>
+        ))}
+        {tabs.length > 0 && <h2 className="rail-label mt-5">Open apps</h2>}
+        {tabs.map((app) => (
+          <button
+            key={app.release_id}
+            className="rail-button"
+            aria-pressed={app === current}
+            title={app.display_name}
+            onClick={() => activate(app.release_id)}
+          >
+            <AppIcon app={app} size={16} />
+            <span className="truncate">{app.display_name}</span>
           </button>
         ))}
       </nav>

@@ -31,7 +31,7 @@ func main() {
 		DisableResize:    false,
 		Frameless:        false,
 		BackgroundColour: &options.RGBA{R: 238, G: 238, B: 244, A: 255},
-		AssetServer:      &assetserver.Options{Assets: assets},
+		AssetServer:      &assetserver.Options{Assets: assets, Handler: appIconHandler(backend.ipc)},
 		OnStartup:        backend.Startup,
 		Bind:             []any{backend},
 		SingleInstanceLock: &options.SingleInstanceLock{
