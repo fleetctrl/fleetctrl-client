@@ -17,9 +17,12 @@ import (
 )
 
 type Handler struct {
-	mu          sync.RWMutex
-	Enrollment  *enrollment.Controller
-	Repository  database.Repository
+	mu         sync.RWMutex
+	Enrollment *enrollment.Controller
+	Repository interface {
+		database.Repository
+		GetAppIcon(context.Context, string) ([]byte, error)
+	}
 	Coordinator *synccoordinator.Coordinator
 	ServerURL   string
 }
@@ -141,6 +144,16 @@ func (h *Handler) handle(ctx context.Context, request Request, admin bool) Respo
 			visible = append(visible, app)
 		}
 		response.OK, response.Result = true, visible
+	case "get_app_icon":
+		var params AppIconParams
+		if json.Unmarshal(request.Params, &params) != nil || strings.TrimSpace(params.FileID) == "" || len(params.FileID) > 128 {
+			return fail(InvalidRequest, "Neplatný identifikátor ikony.")
+		}
+		icon, err := h.Repository.GetAppIcon(ctx, params.FileID)
+		if err != nil {
+			return fail(DatabaseUnavailable, "Ikona není dostupná.")
+		}
+		response.OK, response.Result = true, icon
 	case "get_app_events":
 		var params AppEventsParams
 		if json.Unmarshal(request.Params, &params) != nil || strings.TrimSpace(params.ReleaseID) == "" {

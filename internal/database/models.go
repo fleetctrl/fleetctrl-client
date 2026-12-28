@@ -66,6 +66,7 @@ func (f OperationFailure) ResolvedBy(status DetectionStatus) bool {
 }
 
 type ManagedAppState struct {
+	IconFileID           string          `json:"icon_file_id,omitempty"`
 	ReleaseID            string          `json:"release_id"`
 	AppID                string          `json:"app_id"`
 	DisplayName          string          `json:"display_name"`

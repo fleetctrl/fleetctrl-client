@@ -2,6 +2,7 @@ package protocol
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -47,6 +48,9 @@ func (r *handlerRepo) ListManagedApps(context.Context) ([]database.ManagedAppSta
 	return r.apps, nil
 }
 func (r *handlerRepo) AppendAppEvent(context.Context, database.AppEvent) error { return nil }
+func (r *handlerRepo) GetAppIcon(context.Context, string) ([]byte, error) {
+	return nil, sql.ErrNoRows
+}
 func (r *handlerRepo) GetAppEvents(context.Context, string, int) ([]database.AppEvent, error) {
 	return nil, nil
 }

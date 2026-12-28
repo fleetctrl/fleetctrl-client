@@ -73,6 +73,10 @@ type GetSyncRunParams struct {
 	ID string `json:"id"`
 }
 
+type AppIconParams struct {
+	FileID string `json:"file_id"`
+}
+
 type AppEventsParams struct {
 	ReleaseID string `json:"release_id"`
 	Limit     int    `json:"limit"`
